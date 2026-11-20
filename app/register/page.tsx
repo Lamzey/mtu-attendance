@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Camera, CheckCircle2, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 import { supabase } from '../../src/lib/supabase';
@@ -16,6 +16,7 @@ export default function StudentRegisterPage() {
 
   const [colleges, setColleges] = useState<College[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [loadingUnits, setLoadingUnits] = useState(true);
 
   const [fullName, setFullName] = useState('');
   const [matricNo, setMatricNo] = useState('');
@@ -31,15 +32,24 @@ export default function StudentRegisterPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  }, []);
+
   // 1. Load Colleges, Departments, and browser AI models
   useEffect(() => {
     let active = true;
 
     async function init() {
+      setLoadingUnits(true);
       try {
         const [colRes, deptRes] = await Promise.all([
-          supabase.from('colleges').select('*').order('name'),
-          supabase.from('departments').select('*').order('name'),
+          supabase.from('colleges').select('*').order('name', { ascending: true }),
+          supabase.from('departments').select('*').order('name', { ascending: true }),
         ]);
 
         if (colRes.error) throw colRes.error;
@@ -54,10 +64,15 @@ export default function StudentRegisterPage() {
         setDepartments(loadedDepartments);
 
         if (loadedColleges.length > 0) {
-          const defaultCollege = loadedColleges[0];
-          setCollegeId(defaultCollege.id);
-          const firstDept = loadedDepartments.find((d) => d.college_id === defaultCollege.id);
-          if (firstDept) setDepartmentId(firstDept.id);
+          const initialCollegeId = loadedColleges[0].id;
+          setCollegeId(initialCollegeId);
+          const matchingDepts = loadedDepartments.filter(
+            (d) => d.college_id === initialCollegeId
+          );
+          setDepartmentId(matchingDepts[0]?.id ?? '');
+        } else {
+          setCollegeId('');
+          setDepartmentId('');
         }
 
         await loadFaceRecognitionModels('/models');
@@ -68,6 +83,8 @@ export default function StudentRegisterPage() {
             err instanceof Error ? err.message : 'Failed to load academic units or AI models.'
           );
         }
+      } finally {
+        if (active) setLoadingUnits(false);
       }
     }
 
@@ -77,9 +94,8 @@ export default function StudentRegisterPage() {
       active = false;
       stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
 
-  // Filter departments whenever selected college changes
   const filteredDepartments = departments.filter((dept) => dept.college_id === collegeId);
 
   function handleCollegeChange(nextCollegeId: string) {
@@ -105,14 +121,6 @@ export default function StudentRegisterPage() {
     } catch {
       setErrorMsg('Unable to access camera. Please allow camera permissions in your browser.');
     }
-  }
-
-  function stopCamera() {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    setCameraActive(false);
   }
 
   async function handleCaptureFace() {
@@ -218,75 +226,94 @@ export default function StudentRegisterPage() {
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="full-name" className="block text-sm font-medium text-slate-700 mb-1">
                 Full Name *
               </label>
               <input
+                id="full-name"
                 type="text"
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="e.g., Adebayo Toluwani"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="matric-no" className="block text-sm font-medium text-slate-700 mb-1">
                 Matriculation Number *
               </label>
               <input
+                id="matric-no"
                 type="text"
                 required
                 value={matricNo}
                 onChange={(e) => setMatricNo(e.target.value)}
                 placeholder="e.g., MTU/23/0412"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="college-select" className="block text-sm font-medium text-slate-700 mb-1">
                 College *
               </label>
               <select
+                id="college-select"
                 value={collegeId}
+                disabled={loadingUnits || colleges.length === 0}
                 onChange={(e) => handleCollegeChange(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100"
               >
-                {colleges.map((col) => (
-                  <option key={col.id} value={col.id}>
-                    {col.name} ({col.acronym})
-                  </option>
-                ))}
+                {loadingUnits ? (
+                  <option value="">Loading colleges...</option>
+                ) : colleges.length === 0 ? (
+                  <option value="">No colleges available</option>
+                ) : (
+                  colleges.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name} ({col.acronym})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="department-select" className="block text-sm font-medium text-slate-700 mb-1">
                 Department *
               </label>
               <select
+                id="department-select"
                 value={departmentId}
+                disabled={loadingUnits || filteredDepartments.length === 0}
                 onChange={(e) => setDepartmentId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none disabled:bg-slate-100"
               >
-                {filteredDepartments.map((dept) => (
-                  <option key={dept.id} value={dept.id}>
-                    {dept.name} ({dept.code})
-                  </option>
-                ))}
+                {loadingUnits ? (
+                  <option value="">Loading departments...</option>
+                ) : filteredDepartments.length === 0 ? (
+                  <option value="">No departments for this college</option>
+                ) : (
+                  filteredDepartments.map((dept) => (
+                    <option key={dept.id} value={dept.id}>
+                      {dept.name} ({dept.code})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="level-select" className="block text-sm font-medium text-slate-700 mb-1">
                 Level *
               </label>
               <select
+                id="level-select"
                 value={level}
                 onChange={(e) => setLevel(Number(e.target.value) as StudentLevel)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
               >
                 {LEVELS.map((lvl) => (
                   <option key={lvl} value={lvl}>
@@ -297,15 +324,16 @@ export default function StudentRegisterPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="student-email" className="block text-sm font-medium text-slate-700 mb-1">
                 Student Email (Optional)
               </label>
               <input
+                id="student-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="student@mtu.edu.ng"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
               />
             </div>
           </div>
