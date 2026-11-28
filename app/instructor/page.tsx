@@ -130,6 +130,10 @@ export default function InstructorDashboardPage() {
     router.replace('/login');
   }
 
+  function handleSessionStarted(session: AttendanceSession) {
+    setSessions((currentSessions) => [session, ...currentSessions].slice(0, 10));
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen flex flex-col bg-slate-50">
@@ -322,12 +326,8 @@ export default function InstructorDashboardPage() {
             instructorId={profile.id}
             defaultCollegeId={profile.college_id}
             defaultDepartmentId={profile.department_id}
-            colleges={colleges}
-            departments={departments}
-            courses={courses}
-            onSessionStarted={(session) => {
-              setSessions((prev) => [session, ...prev]);
-              router.push(`/kiosk/${session.id}`);
+            onSessionCreated={(session: AttendanceSession) => {
+              handleSessionStarted(session);
             }}
           />
         )}
