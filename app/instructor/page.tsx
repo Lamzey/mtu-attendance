@@ -61,7 +61,7 @@ interface AttendanceRecord {
   matric_number?: string | null;
   status?: string | null;
   marked_at?: string | null;
-  created_at?: string | null;
+  checked_in_at?: string | null;
 }
 
 const DEFAULT_INSTRUCTOR_ID = '6356d1c8-77d7-4512-8586-db986a954d63';
@@ -89,8 +89,7 @@ export default function InstructorDashboardPage() {
     const { data, error } = await supabase
       .from('attendance')
       .select('*')
-      .eq('session_id', sessionId)
-      .order('created_at', { ascending: false });
+      .eq('session_id', sessionId);
 
     if (error) {
       setErrorMessage(error.message);
