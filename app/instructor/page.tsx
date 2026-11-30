@@ -441,7 +441,8 @@ export default function InstructorDashboardPage() {
         instructorId={instructorId}
         defaultCollegeId={defaultCollegeId}
         defaultDepartmentId={defaultDepartmentId}
-        onSessionCreated={(session: AttendanceSession) => {
+        courses={courses}
+        onSessionStarted={(session: AttendanceSession) => {
           void handleSessionStarted(session);
         }}
       />
