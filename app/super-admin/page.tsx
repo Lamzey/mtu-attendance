@@ -65,10 +65,11 @@ interface StudentRecord {
   college_id?: string | null;
   department_id?: string | null;
   department?: string | null;
+  dept_id?: string | null;
   level?: number | string | null;
 }
 
-type ActiveTab = 'overview' | 'colleges' | 'departments' | 'courses' | 'sessions';
+type ActiveTab = 'departments' | 'colleges' | 'courses' | 'sessions' | 'overview';
 type LevelOption = 'ALL' | 100 | 200 | 300 | 400;
 
 function normalizeLevel(value: number | string | null | undefined): number | null {
@@ -85,10 +86,14 @@ function normalizeLevel(value: number | string | null | undefined): number | nul
   return null;
 }
 
+function getStudentDeptRaw(student: StudentRecord): string {
+  return String(
+    student.department_id ?? student.dept_id ?? student.department ?? ''
+  ).trim();
+}
+
 function studentBelongsToDepartment(student: StudentRecord, dept: Department): boolean {
-  const rawDeptValue = String(student.department_id ?? student.department ?? '')
-    .trim()
-    .toLowerCase();
+  const rawDeptValue = getStudentDeptRaw(student).toLowerCase();
   if (!rawDeptValue) return false;
 
   const candidates = [dept.id, dept.code, dept.name]
@@ -107,7 +112,6 @@ function SuperAdminContent() {
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [attendanceCount, setAttendanceCount] = useState<number>(0);
 
-  // Selected department & level (100, 200, 300, 400)
   const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
   const [selectedLevel, setSelectedLevel] = useState<LevelOption>('ALL');
 
@@ -480,26 +484,36 @@ function SuperAdminContent() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Restored Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3">
         <div>
-          <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-0.5 text-[11px] font-semibold text-amber-300 mb-2">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-0.5 text-[11px] font-semibold text-amber-300 mb-1">
             <ShieldCheck className="h-3.5 w-3.5" />
             <span>Super Admin Backend</span>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
+          <h1 className="text-xl font-bold tracking-tight text-white">
             MTU Attendance Super Admin Console
           </h1>
-          <p className="text-sm text-slate-400">
-            Click any department and choose 100, 200, 300, or 400 level to view students, edit colleges/departments/courses, or delete sessions.
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/admin"
-            className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
           >
-            Admin View
+            Standard Admin View
+          </Link>
+          <Link
+            href="/instructor"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            Lecturer Console
+          </Link>
+          <Link
+            href="/register"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            Student Registration
           </Link>
           <button
             type="button"
@@ -731,7 +745,8 @@ function SuperAdminContent() {
                             </span>
                           </div>
                           <p className="text-slate-400 mt-0.5">
-                            College: {getCollegeLabel(dept.college_id)}
+                            College: {getCollegeLabel(dept.college_id)} • ID:{' '}
+                            <span className="font-mono">{dept.id}</span>
                           </p>
                         </div>
                         <div
@@ -820,12 +835,25 @@ function SuperAdminContent() {
               </div>
 
               {visibleStudents.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                  No students found for{' '}
-                  {selectedLevel === 'ALL'
-                    ? selectedDepartment.name
-                    : `${selectedLevel} Level in ${selectedDepartment.name}`}
-                  .
+                <div className="rounded-xl border border-dashed border-slate-800 p-5 text-xs text-slate-400 space-y-2">
+                  <p className="text-sm text-slate-300">
+                    No students matched for{' '}
+                    {selectedLevel === 'ALL'
+                      ? selectedDepartment.name
+                      : `${selectedLevel} Level in ${selectedDepartment.name}`}
+                    .
+                  </p>
+                  {students.length > 0 && (
+                    <p className="font-mono text-[11px] text-amber-300/90">
+                      Loaded {students.length} total student row(s) in `students`. Sample dept field on row 1:{' '}
+                      {JSON.stringify({
+                        department_id: students[0]?.department_id ?? null,
+                        dept_id: students[0]?.dept_id ?? null,
+                        department: students[0]?.department ?? null,
+                        level: students[0]?.level ?? null,
+                      })}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
