@@ -436,15 +436,14 @@ export default function InstructorDashboardPage() {
       </main>
 
       <StartSessionModal
-        isOpen={isStartModalOpen}
-        onClose={() => setIsStartModalOpen(false)}
-        instructorId={instructorId}
-        defaultCollegeId={defaultCollegeId}
-        defaultDepartmentId={defaultDepartmentId}
-        courses={courses}
-        onSessionStarted={(session: AttendanceSession) => {
-          void handleSessionStarted(session);
-        }}
+      isOpen={isStartModalOpen}
+      onClose={() => setIsStartModalOpen(false)}
+      instructorId={instructorId}
+      defaultCollegeId={defaultCollegeId}
+      defaultDepartmentId={defaultDepartmentId}
+      onSessionCreated={(session: AttendanceSession) => {
+        void handleSessionStarted(session);
+      }}
       />
     </div>
   );
