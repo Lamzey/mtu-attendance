@@ -17,6 +17,7 @@ import {
   StopCircle,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import AppNavbar from '../components/AppNavbar';
@@ -79,6 +80,13 @@ function parseDescriptorInput(raw: string): number[] | null {
   return null;
 }
 
+function hasFaceDescriptor(student: StudentRecord): boolean {
+  const raw = student.face_descriptor;
+  if (Array.isArray(raw) && raw.length > 0) return true;
+  if (typeof raw === 'string' && raw.trim().length > 2) return true;
+  return false;
+}
+
 interface College {
   id: string;
   acronym?: string | null;
@@ -134,6 +142,8 @@ type ActiveTab =
   | 'sessions'
   | 'students';
 
+type DeptLevelFilter = 'ALL' | 100 | 200 | 300 | 400;
+
 function SuperAdminContent() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [colleges, setColleges] = useState<College[]>([]);
@@ -142,6 +152,10 @@ function SuperAdminContent() {
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [attendanceCount, setAttendanceCount] = useState<number>(0);
+
+  // Selected department & level filter for viewing student list
+  const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
+  const [deptLevelFilter, setDeptLevelFilter] = useState<DeptLevelFilter>('ALL');
 
   // Create forms
   const [collegeName, setCollegeName] = useState('');
@@ -541,6 +555,10 @@ function SuperAdminContent() {
       setColleges((prev) => prev.filter((item) => item.id !== id));
     } else if (table === 'departments') {
       setDepartments((prev) => prev.filter((item) => item.id !== id));
+      if (selectedDeptId === id) {
+        setSelectedDeptId(null);
+        setDeptLevelFilter('ALL');
+      }
     } else if (table === 'courses') {
       setCourses((prev) => prev.filter((item) => item.id !== id));
     } else if (table === 'sessions') {
@@ -701,6 +719,27 @@ function SuperAdminContent() {
     return found ? found.code || found.name : deptId.slice(0, 8);
   };
 
+  const selectedDepartment = selectedDeptId
+    ? departments.find((d) => d.id === selectedDeptId) ?? null
+    : null;
+
+  const allDeptStudents = selectedDeptId
+    ? students.filter((s) => s.department_id === selectedDeptId)
+    : [];
+
+  const filteredDeptStudents =
+    deptLevelFilter === 'ALL'
+      ? allDeptStudents
+      : allDeptStudents.filter((s) => Number(s.level) === deptLevelFilter);
+
+  const levelOptions: { value: DeptLevelFilter; label: string }[] = [
+    { value: 'ALL', label: 'All Levels' },
+    { value: 100, label: '100L' },
+    { value: 200, label: '200L' },
+    { value: 300, label: '300L' },
+    { value: 400, label: '400L' },
+  ];
+
   const tabs: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'System Overview', icon: <Database className="h-3.5 w-3.5" /> },
     { id: 'colleges', label: 'Colleges', icon: <Building2 className="h-3.5 w-3.5" /> },
@@ -722,7 +761,7 @@ function SuperAdminContent() {
             MTU Attendance Super Admin Console
           </h1>
           <p className="text-sm text-slate-400">
-            Edit colleges, departments, and courses, delete sessions, and register students.
+            Edit colleges, departments, and courses, inspect students by department and level, delete sessions, and register students.
           </p>
         </div>
 
@@ -849,7 +888,7 @@ function SuperAdminContent() {
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
             <h2 className="text-base font-semibold text-white">Quick Super Admin Actions</h2>
             <p className="text-xs text-slate-400">
-              Switch tabs to edit colleges, departments, or courses inline, delete attendance sessions, or register new students. Your existing <code className="text-slate-200">/admin</code> page remains untouched.
+              Click any department under the <strong className="text-slate-200">Departments</strong> tab to view and filter its registered students by level (100L–400L), edit colleges/departments/courses inline, delete sessions, or register students. Your existing <code className="text-slate-200">/admin</code> page remains untouched.
             </p>
             <div className="space-y-2 pt-2">
               {colleges.map((c) => (
@@ -981,155 +1020,304 @@ function SuperAdminContent() {
           </div>
         </div>
       ) : activeTab === 'departments' ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <form
-            onSubmit={handleCreateDepartment}
-            className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 h-fit"
-          >
-            <h2 className="text-base font-semibold text-white">Add Department</h2>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Department Name
-              </label>
-              <input
-                type="text"
-                value={deptName}
-                onChange={(e) => setDeptName(e.target.value)}
-                placeholder="Computer Science & Mathematics"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Code
-              </label>
-              <input
-                type="text"
-                value={deptCode}
-                onChange={(e) => setDeptCode(e.target.value)}
-                placeholder="CMS"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                College
-              </label>
-              <select
-                value={deptCollegeId}
-                onChange={(e) => setDeptCollegeId(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-              >
-                <option value="">Select college</option>
-                {colleges.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <form
+              onSubmit={handleCreateDepartment}
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 h-fit"
             >
-              <Plus className="h-4 w-4" />
-              {saving ? 'Saving...' : 'Create Department'}
-            </button>
-          </form>
-
-          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
-            <h2 className="text-base font-semibold text-white">
-              Departments ({departments.length})
-            </h2>
-            {departments.map((dept) => {
-              const isEditing = editingDeptId === dept.id;
-              return (
-                <div
-                  key={dept.id}
-                  className="rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs space-y-2.5"
+              <h2 className="text-base font-semibold text-white">Add Department</h2>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Department Name
+                </label>
+                <input
+                  type="text"
+                  value={deptName}
+                  onChange={(e) => setDeptName(e.target.value)}
+                  placeholder="Computer Science & Mathematics"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Code
+                </label>
+                <input
+                  type="text"
+                  value={deptCode}
+                  onChange={(e) => setDeptCode(e.target.value)}
+                  placeholder="CMS"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  College
+                </label>
+                <select
+                  value={deptCollegeId}
+                  onChange={(e) => setDeptCollegeId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
                 >
-                  {isEditing ? (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <input
-                        type="text"
-                        value={editDeptName}
-                        onChange={(e) => setEditDeptName(e.target.value)}
-                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        value={editDeptCode}
-                        onChange={(e) => setEditDeptCode(e.target.value)}
-                        placeholder="Code"
-                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-                      />
-                      <select
-                        value={editDeptCollegeId}
-                        onChange={(e) => setEditDeptCollegeId(e.target.value)}
-                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                  <option value="">Select college</option>
+                  {colleges.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {saving ? 'Saving...' : 'Create Department'}
+              </button>
+            </form>
+
+            <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold text-white">
+                  Departments ({departments.length})
+                </h2>
+                <span className="text-xs text-slate-400">
+                  Click a department row to view its students
+                </span>
+              </div>
+
+              {departments.map((dept) => {
+                const isEditing = editingDeptId === dept.id;
+                const isSelected = selectedDeptId === dept.id;
+                const deptStudentCount = students.filter(
+                  (s) => s.department_id === dept.id
+                ).length;
+
+                return (
+                  <div
+                    key={dept.id}
+                    onClick={() => {
+                      if (!isEditing) {
+                        setSelectedDeptId((prev) => {
+                          const next = prev === dept.id ? null : dept.id;
+                          setDeptLevelFilter('ALL');
+                          return next;
+                        });
+                      }
+                    }}
+                    className={`rounded-xl border px-4 py-3 text-xs space-y-2.5 transition ${
+                      isSelected
+                        ? 'border-emerald-500/50 bg-emerald-950/20'
+                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                    } ${!isEditing ? 'cursor-pointer' : ''}`}
+                  >
+                    {isEditing ? (
+                      <div
+                        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <option value="">Unassigned College</option>
-                        {colleges.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="sm:col-span-3 flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleSaveDepartmentEdit(dept.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                        <input
+                          type="text"
+                          value={editDeptName}
+                          onChange={(e) => setEditDeptName(e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                        />
+                        <input
+                          type="text"
+                          value={editDeptCode}
+                          onChange={(e) => setEditDeptCode(e.target.value)}
+                          placeholder="Code"
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                        />
+                        <select
+                          value={editDeptCollegeId}
+                          onChange={(e) => setEditDeptCollegeId(e.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
                         >
-                          <Check className="h-3.5 w-3.5" />
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingDeptId(null)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          Cancel
-                        </button>
+                          <option value="">Unassigned College</option>
+                          {colleges.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="sm:col-span-3 flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleSaveDepartmentEdit(dept.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingDeptId(null)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between gap-2">
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-white">
+                              {dept.name} {dept.code ? `(${dept.code})` : ''}
+                            </p>
+                            <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                              {deptStudentCount}{' '}
+                              {deptStudentCount === 1 ? 'student' : 'students'}
+                            </span>
+                          </div>
+                          <p className="text-slate-400 mt-0.5">
+                            College: {getCollegeName(dept.college_id)}
+                          </p>
+                        </div>
+                        <div
+                          className="flex items-center gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => startEditDepartment(dept)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRow('departments', dept.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-rose-200 hover:bg-rose-900/50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Students List with Level Filter for Clicked Department */}
+          {selectedDepartment && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-sky-400" />
+                  <h3 className="text-base font-semibold text-white">
+                    Students in {selectedDepartment.name}
+                    {selectedDepartment.code ? ` (${selectedDepartment.code})` : ''} (
+                    {filteredDeptStudents.length}
+                    {deptLevelFilter !== 'ALL' ? ` of ${allDeptStudents.length}` : ''})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDeptId(null);
+                    setDeptLevelFilter('ALL');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Close List
+                </button>
+              </div>
+
+              {/* Level Filter Pills (All, 100L, 200L, 300L, 400L) */}
+              <div className="flex flex-wrap items-center gap-2">
+                {levelOptions.map((option) => {
+                  const countForOption =
+                    option.value === 'ALL'
+                      ? allDeptStudents.length
+                      : allDeptStudents.filter((s) => Number(s.level) === option.value)
+                          .length;
+                  const isActiveFilter = deptLevelFilter === option.value;
+
+                  return (
+                    <button
+                      key={String(option.value)}
+                      type="button"
+                      onClick={() => setDeptLevelFilter(option.value)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        isActiveFilter
+                          ? 'bg-sky-600 text-white'
+                          : 'border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{option.label}</span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                          isActiveFilter
+                            ? 'bg-sky-800/80 text-white'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {countForOption}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {filteredDeptStudents.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
+                  {allDeptStudents.length === 0
+                    ? 'No students registered under this department yet.'
+                    : `No ${deptLevelFilter}L students registered under this department.`}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
+                  {filteredDeptStudents.map((student) => (
+                    <div
+                      key={student.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                    >
                       <div>
                         <p className="font-semibold text-white">
-                          {dept.name} {dept.code ? `(${dept.code})` : ''}
+                          {student.full_name || 'Student'}
                         </p>
                         <p className="text-slate-400">
-                          College: {getCollegeName(dept.college_id)}
+                          Matric: {student.matric_number || 'N/A'}
+                          {student.level ? ` • ${student.level}L` : ''}
+                          {student.email ? ` • ${student.email}` : ''}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => startEditDepartment(dept)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                            hasFaceDescriptor(student)
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Edit
-                        </button>
+                          {hasFaceDescriptor(student) ? 'Face ID Enrolled' : 'No Face ID'}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteRow('departments', dept.id)}
+                          onClick={() => void handleDeleteRow('students', student.id)}
                           className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-rose-200 hover:bg-rose-900/50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Delete
+                          Remove
                         </button>
                       </div>
                     </div>
-                  )}
+                  ))}
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </section>
+          )}
         </div>
       ) : activeTab === 'courses' ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
