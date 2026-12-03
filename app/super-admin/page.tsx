@@ -2,9 +2,11 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Building2,
   Check,
+  ChevronRight,
   ClipboardList,
   Database,
   FolderGit2,
@@ -13,7 +15,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
-  Users,
   X,
 } from 'lucide-react';
 import AppNavbar from '../components/AppNavbar';
@@ -57,20 +58,12 @@ interface AttendanceSession {
 
 interface StudentRecord {
   id: string;
-  full_name?: string | null;
-  name?: string | null;
-  matric_number?: string | null;
-  matric_no?: string | null;
-  email?: string | null;
-  college_id?: string | null;
   department_id?: string | null;
   department?: string | null;
   dept_id?: string | null;
-  level?: number | string | null;
 }
 
 type ActiveTab = 'departments' | 'colleges' | 'courses' | 'sessions' | 'overview';
-type LevelOption = 'ALL' | 100 | 200 | 300 | 400;
 
 function normalizeLevel(value: number | string | null | undefined): number | null {
   if (typeof value === 'number' && !Number.isNaN(value)) {
@@ -86,14 +79,12 @@ function normalizeLevel(value: number | string | null | undefined): number | nul
   return null;
 }
 
-function getStudentDeptRaw(student: StudentRecord): string {
-  return String(
-    student.department_id ?? student.dept_id ?? student.department ?? ''
-  ).trim();
-}
-
 function studentBelongsToDepartment(student: StudentRecord, dept: Department): boolean {
-  const rawDeptValue = getStudentDeptRaw(student).toLowerCase();
+  const rawDeptValue = String(
+    student.department_id ?? student.dept_id ?? student.department ?? ''
+  )
+    .trim()
+    .toLowerCase();
   if (!rawDeptValue) return false;
 
   const candidates = [dept.id, dept.code, dept.name]
@@ -104,6 +95,7 @@ function studentBelongsToDepartment(student: StudentRecord, dept: Department): b
 }
 
 function SuperAdminContent() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ActiveTab>('departments');
   const [colleges, setColleges] = useState<College[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -111,9 +103,6 @@ function SuperAdminContent() {
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [attendanceCount, setAttendanceCount] = useState<number>(0);
-
-  const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
-  const [selectedLevel, setSelectedLevel] = useState<LevelOption>('ALL');
 
   // Create forms
   const [collegeName, setCollegeName] = useState('');
@@ -177,7 +166,7 @@ function SuperAdminContent() {
           .select('*')
           .order('opened_at', { ascending: false })
           .limit(100),
-        supabase.from('students').select('*'),
+        supabase.from('students').select('id, department_id, department, dept_id'),
         supabase.from('attendance').select('id', { count: 'exact', head: true }),
       ]);
 
@@ -206,7 +195,6 @@ function SuperAdminContent() {
       }
       if (loadedDepts[0]) {
         setCourseDeptId((prev) => prev || loadedDepts[0].id);
-        setSelectedDeptId((prev) => prev ?? loadedDepts[0].id);
       }
     } catch (err) {
       setErrorMessage(
@@ -429,13 +417,7 @@ function SuperAdminContent() {
       return;
     }
     if (table === 'colleges') setColleges((prev) => prev.filter((item) => item.id !== id));
-    if (table === 'departments') {
-      setDepartments((prev) => prev.filter((item) => item.id !== id));
-      if (selectedDeptId === id) {
-        setSelectedDeptId(null);
-        setSelectedLevel('ALL');
-      }
-    }
+    if (table === 'departments') setDepartments((prev) => prev.filter((item) => item.id !== id));
     if (table === 'courses') setCourses((prev) => prev.filter((item) => item.id !== id));
     if (table === 'sessions') setSessions((prev) => prev.filter((item) => item.id !== id));
     setStatusMessage(`Deleted record from ${table}.`);
@@ -453,29 +435,8 @@ function SuperAdminContent() {
     return found ? found.code || found.name : deptId.slice(0, 8);
   };
 
-  const selectedDepartment = selectedDeptId
-    ? departments.find((d) => d.id === selectedDeptId) ?? null
-    : null;
-
-  const studentsInSelectedDept = selectedDepartment
-    ? students.filter((s) => studentBelongsToDepartment(s, selectedDepartment))
-    : [];
-
-  const visibleStudents =
-    selectedLevel === 'ALL'
-      ? studentsInSelectedDept
-      : studentsInSelectedDept.filter((s) => normalizeLevel(s.level) === selectedLevel);
-
-  const levelChoices: { value: LevelOption; label: string }[] = [
-    { value: 'ALL', label: 'All Levels' },
-    { value: 100, label: '100 Level' },
-    { value: 200, label: '200 Level' },
-    { value: 300, label: '300 Level' },
-    { value: 400, label: '400 Level' },
-  ];
-
   const tabs: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'departments', label: 'Departments & Students', icon: <FolderGit2 className="h-3.5 w-3.5" /> },
+    { id: 'departments', label: 'Departments', icon: <FolderGit2 className="h-3.5 w-3.5" /> },
     { id: 'colleges', label: 'Colleges', icon: <Building2 className="h-3.5 w-3.5" /> },
     { id: 'courses', label: 'Courses', icon: <ClipboardList className="h-3.5 w-3.5" /> },
     { id: 'sessions', label: 'Sessions', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
@@ -484,7 +445,7 @@ function SuperAdminContent() {
 
   return (
     <div className="space-y-6">
-      {/* Restored Action Bar */}
+      {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-0.5 text-[11px] font-semibold text-amber-300 mb-1">
@@ -593,300 +554,195 @@ function SuperAdminContent() {
           Loading data...
         </div>
       ) : activeTab === 'departments' ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <form
-              onSubmit={handleCreateDepartment}
-              className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 h-fit"
-            >
-              <h2 className="text-base font-semibold text-white">Add Department</h2>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Department Name
-                </label>
-                <input
-                  type="text"
-                  value={deptName}
-                  onChange={(e) => setDeptName(e.target.value)}
-                  placeholder="Computer Science"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Code
-                </label>
-                <input
-                  type="text"
-                  value={deptCode}
-                  onChange={(e) => setDeptCode(e.target.value)}
-                  placeholder="CSC"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  College
-                </label>
-                <select
-                  value={deptCollegeId}
-                  onChange={(e) => setDeptCollegeId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
-                >
-                  <option value="">Select college</option>
-                  {colleges.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <form
+            onSubmit={handleCreateDepartment}
+            className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 h-fit"
+          >
+            <h2 className="text-base font-semibold text-white">Add Department</h2>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Department Name
+              </label>
+              <input
+                type="text"
+                value={deptName}
+                onChange={(e) => setDeptName(e.target.value)}
+                placeholder="Computer Science"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Code
+              </label>
+              <input
+                type="text"
+                value={deptCode}
+                onChange={(e) => setDeptCode(e.target.value)}
+                placeholder="CSC"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                College
+              </label>
+              <select
+                value={deptCollegeId}
+                onChange={(e) => setDeptCollegeId(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
               >
-                <Plus className="h-4 w-4" />
-                {saving ? 'Saving...' : 'Create Department'}
-              </button>
-            </form>
+                <option value="">Select college</option>
+                {colleges.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {saving ? 'Saving...' : 'Create Department'}
+            </button>
+          </form>
 
-            <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-white">
-                  Departments ({departments.length})
-                </h2>
-                <span className="text-xs text-slate-400">
-                  Click a department to view students by level
-                </span>
-              </div>
+          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white">
+                Departments ({departments.length})
+              </h2>
+              <span className="text-xs text-slate-400">
+                Click a department to open its student list page
+              </span>
+            </div>
 
-              {departments.map((dept) => {
-                const isEditing = editingDeptId === dept.id;
-                const isSelected = selectedDeptId === dept.id;
-                const countInDept = students.filter((s) =>
-                  studentBelongsToDepartment(s, dept)
-                ).length;
+            {departments.map((dept) => {
+              const isEditing = editingDeptId === dept.id;
+              const countInDept = students.filter((s) =>
+                studentBelongsToDepartment(s, dept)
+              ).length;
 
-                return (
-                  <div
-                    key={dept.id}
-                    onClick={() => {
-                      if (!isEditing) {
-                        setSelectedDeptId(dept.id);
-                        setSelectedLevel('ALL');
-                      }
-                    }}
-                    className={`rounded-xl border px-4 py-3 text-xs space-y-2.5 transition ${
-                      isSelected
-                        ? 'border-emerald-500/60 bg-emerald-950/25'
-                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                    } ${!isEditing ? 'cursor-pointer' : ''}`}
-                  >
-                    {isEditing ? (
+              return (
+                <div
+                  key={dept.id}
+                  onClick={() => {
+                    if (!isEditing) {
+                      router.push(`/super-admin/departments/${dept.id}`);
+                    }
+                  }}
+                  className={`rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs space-y-2.5 transition hover:border-emerald-500/50 ${
+                    !isEditing ? 'cursor-pointer' : ''
+                  }`}
+                >
+                  {isEditing ? (
+                    <div
+                      className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="text"
+                        value={editDeptName}
+                        onChange={(e) => setEditDeptName(e.target.value)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                      />
+                      <input
+                        type="text"
+                        value={editDeptCode}
+                        onChange={(e) => setEditDeptCode(e.target.value)}
+                        placeholder="Code"
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                      />
+                      <select
+                        value={editDeptCollegeId}
+                        onChange={(e) => setEditDeptCollegeId(e.target.value)}
+                        className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                      >
+                        <option value="">Unassigned College</option>
+                        {colleges.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="sm:col-span-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSaveDepartmentEdit(dept.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDeptId(null)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-white">
+                            {dept.name} {dept.code ? `(${dept.code})` : ''}
+                          </p>
+                          <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                            {countInDept} {countInDept === 1 ? 'student' : 'students'}
+                          </span>
+                        </div>
+                        <p className="text-slate-400 mt-0.5">
+                          College: {getCollegeLabel(dept.college_id)}
+                        </p>
+                      </div>
                       <div
-                        className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                        className="flex items-center gap-2"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <input
-                          type="text"
-                          value={editDeptName}
-                          onChange={(e) => setEditDeptName(e.target.value)}
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-                        />
-                        <input
-                          type="text"
-                          value={editDeptCode}
-                          onChange={(e) => setEditDeptCode(e.target.value)}
-                          placeholder="Code"
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-                        />
-                        <select
-                          value={editDeptCollegeId}
-                          onChange={(e) => setEditDeptCollegeId(e.target.value)}
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                        <Link
+                          href={`/super-admin/departments/${dept.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-sky-300 hover:bg-sky-500/20"
                         >
-                          <option value="">Unassigned College</option>
-                          {colleges.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="sm:col-span-3 flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleSaveDepartmentEdit(dept.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingDeptId(null)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-white">
-                              {dept.name} {dept.code ? `(${dept.code})` : ''}
-                            </p>
-                            <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
-                              {countInDept} {countInDept === 1 ? 'student' : 'students'}
-                            </span>
-                          </div>
-                          <p className="text-slate-400 mt-0.5">
-                            College: {getCollegeLabel(dept.college_id)} • ID:{' '}
-                            <span className="font-mono">{dept.id}</span>
-                          </p>
-                        </div>
-                        <div
-                          className="flex items-center gap-2"
-                          onClick={(e) => e.stopPropagation()}
+                          <span>View Students</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeptId(dept.id);
+                            setEditDeptName(dept.name);
+                            setEditDeptCode(dept.code ?? '');
+                            setEditDeptCollegeId(dept.college_id ?? '');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
                         >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingDeptId(dept.id);
-                              setEditDeptName(dept.name);
-                              setEditDeptCode(dept.code ?? '');
-                              setEditDeptCollegeId(dept.college_id ?? '');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteRow('departments', dept.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-rose-200 hover:bg-rose-900/50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Delete
-                          </button>
-                        </div>
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRow('departments', dept.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-rose-200 hover:bg-rose-900/50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Selected Department Student List + 100/200/300/400 Level Selector */}
-          {selectedDepartment && (
-            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Users className="h-4 w-4 text-sky-400" />
-                  <h3 className="text-base font-semibold text-white">
-                    {selectedDepartment.name} Students ({visibleStudents.length})
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDeptId(null)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  Hide
-                </button>
-              </div>
-
-              {/* Choose 100, 200, 300, 400 Level */}
-              <div className="flex flex-wrap items-center gap-2">
-                {levelChoices.map((choice) => {
-                  const active = selectedLevel === choice.value;
-                  const levelCount =
-                    choice.value === 'ALL'
-                      ? studentsInSelectedDept.length
-                      : studentsInSelectedDept.filter(
-                          (s) => normalizeLevel(s.level) === choice.value
-                        ).length;
-
-                  return (
-                    <button
-                      key={String(choice.value)}
-                      type="button"
-                      onClick={() => setSelectedLevel(choice.value)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                        active
-                          ? 'bg-emerald-600 text-white'
-                          : 'border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{choice.label}</span>
-                      <span className="rounded-full bg-black/30 px-1.5 py-0.5 text-[10px]">
-                        {levelCount}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {visibleStudents.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 p-5 text-xs text-slate-400 space-y-2">
-                  <p className="text-sm text-slate-300">
-                    No students matched for{' '}
-                    {selectedLevel === 'ALL'
-                      ? selectedDepartment.name
-                      : `${selectedLevel} Level in ${selectedDepartment.name}`}
-                    .
-                  </p>
-                  {students.length > 0 && (
-                    <p className="font-mono text-[11px] text-amber-300/90">
-                      Loaded {students.length} total student row(s) in `students`. Sample dept field on row 1:{' '}
-                      {JSON.stringify({
-                        department_id: students[0]?.department_id ?? null,
-                        dept_id: students[0]?.dept_id ?? null,
-                        department: students[0]?.department ?? null,
-                        level: students[0]?.level ?? null,
-                      })}
-                    </p>
+                    </div>
                   )}
                 </div>
-              ) : (
-                <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
-                  {visibleStudents.map((student) => {
-                    const displayName =
-                      student.full_name || student.name || 'Unnamed Student';
-                    const displayMatric =
-                      student.matric_number || student.matric_no || 'No Matric';
-                    const parsedLvl = normalizeLevel(student.level);
-
-                    return (
-                      <div
-                        key={student.id}
-                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                      >
-                        <div>
-                          <p className="font-semibold text-white">{displayName}</p>
-                          <p className="text-slate-400">
-                            Matric: {displayMatric}
-                            {parsedLvl ? ` • ${parsedLvl} Level` : ''}
-                            {student.email ? ` • ${student.email}` : ''}
-                          </p>
-                        </div>
-                        <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-medium text-sky-300">
-                          {parsedLvl ? `${parsedLvl}L` : 'Level N/A'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          )}
+              );
+            })}
+          </div>
         </div>
       ) : activeTab === 'colleges' ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -1275,8 +1131,8 @@ function SuperAdminContent() {
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
           <h2 className="text-base font-semibold text-white">System Overview</h2>
           <p className="text-xs text-slate-400">
-            Your existing <code className="text-slate-200">/admin</code> page remains untouched. Use{' '}
-            <strong className="text-slate-200">Departments & Students</strong> to click a department and filter by 100, 200, 300, or 400 level.
+            Your existing <code className="text-slate-200">/admin</code> page remains untouched. Click any department under{' '}
+            <strong className="text-slate-200">Departments</strong> to open its dedicated student list page and filter by 100, 200, 300, or 400 level.
           </p>
         </div>
       )}
