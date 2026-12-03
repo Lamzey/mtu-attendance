@@ -29,8 +29,6 @@ interface StudentRecord {
   email?: string | null;
   college_id?: string | null;
   department_id?: string | null;
-  department?: string | null;
-  dept_id?: string | null;
   level?: number | string | null;
 }
 
@@ -50,14 +48,8 @@ function normalizeLevel(value: number | string | null | undefined): number | nul
   return null;
 }
 
-function getStudentDeptRaw(student: StudentRecord): string {
-  return String(
-    student.department_id ?? student.dept_id ?? student.department ?? ''
-  ).trim();
-}
-
 function studentBelongsToDepartment(student: StudentRecord, dept: Department): boolean {
-  const rawDeptValue = getStudentDeptRaw(student).toLowerCase();
+  const rawDeptValue = String(student.department_id ?? '').trim().toLowerCase();
   if (!rawDeptValue) return false;
 
   const candidates = [dept.id, dept.code, dept.name]

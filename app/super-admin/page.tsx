@@ -59,8 +59,6 @@ interface AttendanceSession {
 interface StudentRecord {
   id: string;
   department_id?: string | null;
-  department?: string | null;
-  dept_id?: string | null;
 }
 
 type ActiveTab = 'departments' | 'colleges' | 'courses' | 'sessions' | 'overview';
@@ -80,11 +78,7 @@ function normalizeLevel(value: number | string | null | undefined): number | nul
 }
 
 function studentBelongsToDepartment(student: StudentRecord, dept: Department): boolean {
-  const rawDeptValue = String(
-    student.department_id ?? student.dept_id ?? student.department ?? ''
-  )
-    .trim()
-    .toLowerCase();
+  const rawDeptValue = String(student.department_id ?? '').trim().toLowerCase();
   if (!rawDeptValue) return false;
 
   const candidates = [dept.id, dept.code, dept.name]
@@ -166,7 +160,7 @@ function SuperAdminContent() {
           .select('*')
           .order('opened_at', { ascending: false })
           .limit(100),
-        supabase.from('students').select('id, department_id, department, dept_id'),
+        supabase.from('students').select('id, department_id'),
         supabase.from('attendance').select('id', { count: 'exact', head: true }),
       ]);
 
