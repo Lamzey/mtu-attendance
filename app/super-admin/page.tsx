@@ -67,6 +67,8 @@ interface StudentRecord {
 
 type ActiveTab = 'departments' | 'colleges' | 'courses' | 'sessions' | 'overview';
 
+const DELETION_CONFIRMED_STORAGE_KEY = 'mtu_super_admin_confirmed_deletions_v1';
+
 function normalizeLevel(value: number | string | null | undefined): number | null {
   if (typeof value === 'number' && !Number.isNaN(value)) {
     return value;
@@ -101,6 +103,7 @@ function SuperAdminContent() {
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [attendanceCount, setAttendanceCount] = useState<number>(0);
+  const [localConfirmedIds, setLocalConfirmedIds] = useState<string[]>([]);
 
   // Create forms
   const [collegeName, setCollegeName] = useState('');
@@ -140,6 +143,34 @@ function SuperAdminContent() {
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DELETION_CONFIRMED_STORAGE_KEY);
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setLocalConfirmedIds(
+            parsed.filter((x): x is string => typeof x === 'string')
+          );
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistConfirmedIds = (nextIds: string[]) => {
+    setLocalConfirmedIds(nextIds);
+    try {
+      window.localStorage.setItem(
+        DELETION_CONFIRMED_STORAGE_KEY,
+        JSON.stringify(nextIds)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const loadAllSystemData = useCallback(async () => {
     setLoading(true);
@@ -409,6 +440,11 @@ function SuperAdminContent() {
     setStatusMessage(null);
     setBusySessionId(sessionId);
 
+    const nextConfirmed = localConfirmedIds.includes(sessionId)
+      ? localConfirmedIds
+      : [...localConfirmedIds, sessionId];
+    persistConfirmedIds(nextConfirmed);
+
     const { error } = await supabase
       .from('sessions')
       .update({ deletion_confirmed: true })
@@ -416,20 +452,24 @@ function SuperAdminContent() {
 
     setBusySessionId(null);
 
-    if (error) {
-      setErrorMessage(
-        error.message.includes('deletion_confirmed')
-          ? 'Add column deletion_confirmed (boolean, default false) to public.sessions in Supabase to persist confirmations.'
-          : error.message
-      );
-      return;
-    }
-
     setSessions((prev) =>
       prev.map((s) =>
         s.id === sessionId ? { ...s, deletion_confirmed: true } : s
       )
     );
+
+    if (error && error.message.includes('deletion_confirmed')) {
+      setStatusMessage(
+        'Session deletion confirmed locally. Run the SQL snippet to add deletion_confirmed in Supabase for cross-device sync.'
+      );
+      return;
+    }
+
+    if (error) {
+      setErrorMessage(error.message);
+      return;
+    }
+
     setStatusMessage('Session deletion confirmed for instructor.');
   };
 
@@ -462,6 +502,7 @@ function SuperAdminContent() {
     }
 
     setSessions((prev) => prev.filter((item) => item.id !== sessionId));
+    persistConfirmedIds(localConfirmedIds.filter((id) => id !== sessionId));
     setStatusMessage('Session and its attendance records deleted.');
   };
 
@@ -1170,6 +1211,10 @@ function SuperAdminContent() {
           ) : (
             sessions.map((session) => {
               const isBusy = busySessionId === session.id;
+              const isConfirmed =
+                Boolean(session.deletion_confirmed) ||
+                localConfirmedIds.includes(session.id);
+
               return (
                 <div
                   key={session.id}
@@ -1183,7 +1228,7 @@ function SuperAdminContent() {
                       <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
                         {session.status}
                       </span>
-                      {session.deletion_confirmed ? (
+                      {isConfirmed ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                           <CheckCircle2 className="h-3 w-3" />
                           Delete Confirmed
@@ -1203,7 +1248,7 @@ function SuperAdminContent() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {!session.deletion_confirmed && (
+                    {!isConfirmed && (
                       <button
                         type="button"
                         disabled={isBusy}
