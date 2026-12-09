@@ -156,6 +156,8 @@ interface AttendanceRecord {
   session_id: string;
   student_name?: string | null;
   matric_number?: string | null;
+  matric_no?: string | null;
+  student_id?: string | null;
   status?: string | null;
   marked_at?: string | null;
 }
@@ -184,6 +186,15 @@ function getStudentStoredVector(student: EnrolledStudentFace): number[] | null {
       student.embedding ??
       student.face_embedding
   );
+}
+
+function getRecordIdentifier(record: AttendanceRecord): string {
+  const raw =
+    record.matric_number ??
+    record.matric_no ??
+    record.student_id ??
+    '';
+  return String(raw).trim().toUpperCase();
 }
 
 function KioskSessionContent() {
@@ -392,36 +403,60 @@ function KioskSessionContent() {
           ''
         ).toUpperCase();
 
-        const alreadyCheckedIn =
-          matricNumber &&
-          records.some((r) => (r.matric_number || '').toUpperCase() === matricNumber);
+        const alreadyCheckedIn = records.some((r) => {
+          const recId = getRecordIdentifier(r);
+          return (
+            (matricNumber && recId === matricNumber) ||
+            recId === bestStudent.id.toUpperCase()
+          );
+        });
 
         if (alreadyCheckedIn) {
-          setStatusMessage(`${studentName} (${matricNumber}) is already marked present.`);
+          setStatusMessage(
+            `${studentName}${matricNumber ? ` (${matricNumber})` : ''} is already marked present.`
+          );
           return;
         }
 
-        const { data, error } = await supabase
+        const primaryPayload: Record<string, unknown> = {
+          session_id: sessionId,
+          student_name: studentName,
+          matric_number: matricNumber || 'N/A',
+          student_id: bestStudent.id,
+          status: 'present',
+        };
+
+        let insertRes = await supabase
           .from('attendance')
-          .insert({
-            session_id: sessionId,
-            student_name: studentName,
-            matric_number: matricNumber || 'N/A',
-            status: 'present',
-          })
+          .insert(primaryPayload)
           .select()
           .single();
 
-        if (error) {
-          throw new Error(error.message);
+        if (insertRes.error && insertRes.error.message.includes('matric_number')) {
+          const fallbackPayload: Record<string, unknown> = {
+            session_id: sessionId,
+            student_name: studentName,
+            matric_no: matricNumber || 'N/A',
+            student_id: bestStudent.id,
+            status: 'present',
+          };
+          insertRes = await supabase
+            .from('attendance')
+            .insert(fallbackPayload)
+            .select()
+            .single();
         }
 
-        if (data) {
-          setRecords((prev) => [data as AttendanceRecord, ...prev]);
+        if (insertRes.error) {
+          throw new Error(insertRes.error.message);
+        }
+
+        if (insertRes.data) {
+          setRecords((prev) => [insertRes.data as AttendanceRecord, ...prev]);
         }
 
         setStatusMessage(
-          `Face ID matched: ${studentName} (${matricNumber || 'N/A'}) marked present.`
+          `Face ID matched: ${studentName}${matricNumber ? ` (${matricNumber})` : ''} marked present.`
         );
       } catch (err) {
         if (!silentIfNoFace) {
@@ -649,7 +684,7 @@ function KioskSessionContent() {
                         {item.student_name || 'Student'}
                       </p>
                       <p className="text-slate-400">
-                        {item.matric_number || 'Matric N/A'}
+                        {item.matric_number || item.matric_no || 'Matric N/A'}
                       </p>
                     </div>
                     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300">
