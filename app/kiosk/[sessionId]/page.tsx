@@ -418,31 +418,35 @@ function KioskSessionContent() {
           return;
         }
 
-        const primaryPayload: Record<string, unknown> = {
+        const candidatePayload: Record<string, unknown> = {
           session_id: sessionId,
+          student_id: bestStudent.id,
           student_name: studentName,
           matric_number: matricNumber || 'N/A',
-          student_id: bestStudent.id,
+          matric_no: matricNumber || 'N/A',
           status: 'present',
         };
 
         let insertRes = await supabase
           .from('attendance')
-          .insert(primaryPayload)
+          .insert(candidatePayload)
           .select()
           .single();
 
-        if (insertRes.error && insertRes.error.message.includes('matric_number')) {
-          const fallbackPayload: Record<string, unknown> = {
-            session_id: sessionId,
-            student_name: studentName,
-            matric_no: matricNumber || 'N/A',
-            student_id: bestStudent.id,
-            status: 'present',
-          };
+        let attempts = 0;
+        while (insertRes.error && attempts < 4) {
+          const match = insertRes.error.message.match(
+            /Could not find the '([^']+)' column of 'attendance'/
+          );
+          const missingCol = match?.[1];
+          if (!missingCol || !(missingCol in candidatePayload)) {
+            break;
+          }
+          delete candidatePayload[missingCol];
+          attempts += 1;
           insertRes = await supabase
             .from('attendance')
-            .insert(fallbackPayload)
+            .insert(candidatePayload)
             .select()
             .single();
         }
@@ -684,7 +688,7 @@ function KioskSessionContent() {
                         {item.student_name || 'Student'}
                       </p>
                       <p className="text-slate-400">
-                        {item.matric_number || item.matric_no || 'Matric N/A'}
+                        {item.matric_number || item.matric_no || item.student_id || 'Recorded'}
                       </p>
                     </div>
                     <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300">
