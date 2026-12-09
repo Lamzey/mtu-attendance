@@ -85,7 +85,7 @@ export async function extractFaceDescriptor(
   const detection = await faceapi
     .detectSingleFace(
       videoElement,
-      new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.3 })
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.35 })
     )
     .withFaceLandmarks()
     .withFaceDescriptor();
@@ -110,7 +110,7 @@ function parseDescriptor(raw: unknown): number[] | null {
     const nums = raw.filter(
       (n): n is number => typeof n === 'number' && Number.isFinite(n)
     );
-    return nums.length > 0 && nums.length === raw.length ? nums : null;
+    return nums.length === 128 ? nums : null;
   }
 
   if (raw && typeof raw === 'object') {
@@ -118,7 +118,7 @@ function parseDescriptor(raw: unknown): number[] | null {
     const nums = entries.filter(
       (n): n is number => typeof n === 'number' && Number.isFinite(n)
     );
-    return nums.length > 0 && nums.length === entries.length ? nums : null;
+    return nums.length === 128 ? nums : null;
   }
 
   if (typeof raw === 'string') {
@@ -133,7 +133,7 @@ function parseDescriptor(raw: unknown): number[] | null {
         .split(',')
         .map((s) => Number(s.trim()));
       const valid = parts.filter((n) => Number.isFinite(n));
-      return valid.length > 0 && valid.length === parts.length ? valid : null;
+      return valid.length === 128 ? valid : null;
     }
   }
 
@@ -195,7 +195,8 @@ interface EnrolledStudentFace {
   face_embedding?: unknown;
 }
 
-const MATCH_THRESHOLD = 0.62;
+// Strict threshold so unknown faces are rejected rather than falsely matched
+const MATCH_THRESHOLD = 0.48;
 const SESSION_DURATION_MS = 2 * 60 * 60 * 1000; // 2 hours
 
 function getStudentStoredVector(student: EnrolledStudentFace): number[] | null {
@@ -208,28 +209,20 @@ function getStudentStoredVector(student: EnrolledStudentFace): number[] | null {
   );
 }
 
-function getStudentName(student: EnrolledStudentFace): string {
-  return (
+function getStudentName(student: EnrolledStudentFace): string | null {
+  const val = (
     student.full_name ||
     student.student_name ||
     student.name ||
-    'Registered Student'
+    ''
   ).trim();
+  return val || null;
 }
 
 function getStudentMatric(student: EnrolledStudentFace): string {
   return String(student.matric_number ?? student.matric_no ?? '')
     .trim()
     .toUpperCase();
-}
-
-function getRecordIdentifier(record: AttendanceRecord): string {
-  const raw =
-    record.matric_number ??
-    record.matric_no ??
-    record.student_id ??
-    '';
-  return String(raw).trim().toUpperCase();
 }
 
 function formatRemainingTime(ms: number): string {
@@ -377,8 +370,8 @@ function KioskSessionContent() {
     };
   }, [loadKioskData, stopCamera]);
 
-  // Cohort students scoped to session department & level when available
-  const cohortStudents = React.useMemo(() => {
+  // Registered students eligible for this session (strictly from `students` table)
+  const registeredStudents = React.useMemo(() => {
     if (!session) return enrolledFaces;
     const sessionLevel = normalizeLevel(session.level);
 
@@ -393,9 +386,9 @@ function KioskSessionContent() {
     });
   }, [enrolledFaces, session]);
 
-  const resolveStudentForRecord = useCallback(
+  const findRegisteredStudentForRecord = useCallback(
     (record: AttendanceRecord): EnrolledStudentFace | undefined => {
-      return enrolledFaces.find((s) => {
+      return registeredStudents.find((s) => {
         if (record.student_id && s.id === record.student_id) return true;
         const recMatric = String(record.matric_number ?? record.matric_no ?? '')
           .trim()
@@ -404,32 +397,49 @@ function KioskSessionContent() {
         return Boolean(recMatric && stuMatric && recMatric === stuMatric);
       });
     },
-    [enrolledFaces]
+    [registeredStudents]
   );
 
-  const presentRecords = records.filter(
-    (r) => (r.status || 'present').toLowerCase() === 'present'
-  );
-  const absentRecords = records.filter(
-    (r) => (r.status || '').toLowerCase() === 'absent'
-  );
+  // Only count present records that match an actual registered student
+  const presentRecords = React.useMemo(() => {
+    return records.filter((r) => {
+      if ((r.status || 'present').toLowerCase() !== 'present') return false;
+      return Boolean(findRegisteredStudentForRecord(r));
+    });
+  }, [findRegisteredStudentForRecord, records]);
 
-  const isStudentAccountedFor = useCallback(
+  const absentRecords = React.useMemo(() => {
+    return records.filter(
+      (r) => (r.status || '').toLowerCase() === 'absent'
+    );
+  }, [records]);
+
+  const isStudentMarkedPresent = useCallback(
     (student: EnrolledStudentFace): boolean => {
       const stuMatric = getStudentMatric(student);
-      return records.some((r) => {
+      return presentRecords.some((r) => {
         if (r.student_id && r.student_id === student.id) return true;
         const recMatric = String(r.matric_number ?? r.matric_no ?? '')
           .trim()
           .toUpperCase();
-        return Boolean(stuMatric && recMatric && stuMatric === recMatric);
+        return Boolean(stuMatric && recMatric && stuMatric === stuMatric);
       });
     },
-    [records]
+    [presentRecords]
   );
 
-  const remainingStudents = cohortStudents.filter(
-    (student) => !isStudentAccountedFor(student)
+  const markedStudentsCount = React.useMemo(() => {
+    return registeredStudents.filter((s) => isStudentMarkedPresent(s)).length;
+  }, [isStudentMarkedPresent, registeredStudents]);
+
+  // People left starts at registeredStudents.length and decreases as students are marked present
+  const remainingStudents = React.useMemo(() => {
+    return registeredStudents.filter((s) => !isStudentMarkedPresent(s));
+  }, [isStudentMarkedPresent, registeredStudents]);
+
+  const peopleLeftCount = Math.max(
+    0,
+    registeredStudents.length - markedStudentsCount
   );
 
   const openedAtMs = session?.opened_at ? Date.parse(session.opened_at) : Number.NaN;
@@ -444,7 +454,7 @@ function KioskSessionContent() {
       if (!session || !sessionId || markingAbsent) return;
       if (remainingStudents.length === 0) {
         if (!isAutomatic) {
-          setStatusMessage('All cohort students are already accounted for.');
+          setStatusMessage('All registered students are already marked.');
         }
         return;
       }
@@ -456,15 +466,26 @@ function KioskSessionContent() {
         const insertedRows: AttendanceRecord[] = [];
 
         for (const student of remainingStudents) {
+          const alreadyHasAnyRecord = records.some((r) => {
+            if (r.student_id && r.student_id === student.id) return true;
+            const recMatric = String(r.matric_number ?? r.matric_no ?? '')
+              .trim()
+              .toUpperCase();
+            const stuMatric = getStudentMatric(student);
+            return Boolean(recMatric && stuMatric && recMatric === stuMatric);
+          });
+          if (alreadyHasAnyRecord) continue;
+
           const studentName = getStudentName(student);
           const matric = getStudentMatric(student);
+          if (!studentName || !matric) continue;
 
           const candidatePayload: Record<string, unknown> = {
             session_id: sessionId,
             student_id: student.id,
             student_name: studentName,
-            matric_number: matric || 'N/A',
-            matric_no: matric || 'N/A',
+            matric_number: matric,
+            matric_no: matric,
             status: 'absent',
           };
 
@@ -527,7 +548,7 @@ function KioskSessionContent() {
         setMarkingAbsent(false);
       }
     },
-    [markingAbsent, remainingStudents, session, sessionId, stopCamera]
+    [markingAbsent, records, remainingStudents, session, sessionId, stopCamera]
   );
 
   // Automatically mark remaining students absent once 2 hours from session open have elapsed
@@ -571,7 +592,7 @@ function KioskSessionContent() {
         setModelsReady(true);
 
         const liveDescriptor = await extractFaceDescriptor(videoEl);
-        if (!liveDescriptor) {
+        if (!liveDescriptor || liveDescriptor.length !== 128) {
           if (!silentIfNoFace) {
             setErrorMessage('No face detected. Move closer and face the camera directly.');
           }
@@ -582,14 +603,14 @@ function KioskSessionContent() {
         let bestDistance = Number.POSITIVE_INFINITY;
         let validDescriptorCount = 0;
 
-        for (const student of enrolledFaces) {
+        for (const student of registeredStudents) {
+          const studentName = getStudentName(student);
+          const studentMatric = getStudentMatric(student);
+          if (!studentName || !studentMatric) continue;
+
           const storedDescriptor = getStudentStoredVector(student);
           if (!storedDescriptor) continue;
           validDescriptorCount += 1;
-
-          if (storedDescriptor.length !== liveDescriptor.length) {
-            continue;
-          }
 
           const dist = euclideanDistance(liveDescriptor, storedDescriptor);
           if (dist < bestDistance) {
@@ -602,37 +623,33 @@ function KioskSessionContent() {
           setLastDistance(Number(bestDistance.toFixed(3)));
         }
 
+        // Strictly reject unknown or unverified faces
         if (!bestStudent || bestDistance > MATCH_THRESHOLD) {
           if (!silentIfNoFace) {
             setErrorMessage(
               validDescriptorCount === 0
-                ? 'No face_vector descriptors found on enrolled student rows.'
-                : `Face did not match enrolled students (closest distance: ${
+                ? 'No valid 128-D face vectors found for registered students.'
+                : `Unrecognized face — not in registered students (closest distance: ${
                     Number.isFinite(bestDistance) ? bestDistance.toFixed(3) : 'N/A'
-                  }).`
+                  }, max allowed: ${MATCH_THRESHOLD}).`
             );
+          }
+          return;
+        }
+
+        const studentName = getStudentName(bestStudent);
+        const matricNumber = getStudentMatric(bestStudent);
+        if (!studentName || !matricNumber) {
+          if (!silentIfNoFace) {
+            setErrorMessage('Matched student record is missing name or matric number.');
           }
           return;
         }
 
         setErrorMessage(null);
 
-        const studentName = getStudentName(bestStudent);
-        const matricNumber = getStudentMatric(bestStudent);
-
-        const alreadyCheckedIn = records.some((r) => {
-          const recId = getRecordIdentifier(r);
-          return (
-            (matricNumber && recId === matricNumber) ||
-            recId === bestStudent.id.toUpperCase() ||
-            (r.student_id && r.student_id === bestStudent.id)
-          );
-        });
-
-        if (alreadyCheckedIn) {
-          setStatusMessage(
-            `${studentName}${matricNumber ? ` (${matricNumber})` : ''} is already marked present.`
-          );
+        if (isStudentMarkedPresent(bestStudent)) {
+          setStatusMessage(`${studentName} (${matricNumber}) is already marked present.`);
           return;
         }
 
@@ -640,8 +657,8 @@ function KioskSessionContent() {
           session_id: sessionId,
           student_id: bestStudent.id,
           student_name: studentName,
-          matric_number: matricNumber || 'N/A',
-          matric_no: matricNumber || 'N/A',
+          matric_number: matricNumber,
+          matric_no: matricNumber,
           status: 'present',
         };
 
@@ -678,7 +695,7 @@ function KioskSessionContent() {
         }
 
         setStatusMessage(
-          `Face ID matched: ${studentName}${matricNumber ? ` (${matricNumber})` : ''} marked present.`
+          `Verified & marked present: ${studentName} (${matricNumber}).`
         );
       } catch (err) {
         if (!silentIfNoFace) {
@@ -691,7 +708,14 @@ function KioskSessionContent() {
         setScanning(false);
       }
     },
-    [cameraActive, enrolledFaces, isTwoHoursElapsed, records, session, sessionId]
+    [
+      cameraActive,
+      isStudentMarkedPresent,
+      isTwoHoursElapsed,
+      registeredStudents,
+      session,
+      sessionId,
+    ]
   );
 
   // Start camera automatically once session is loaded, open, and within 2 hours
@@ -734,7 +758,7 @@ function KioskSessionContent() {
     };
   }, [autoScanEnabled, cameraActive, isTwoHoursElapsed, runFaceCheck, session]);
 
-  const parsedVectorsCount = enrolledFaces.filter((s) =>
+  const parsedVectorsCount = registeredStudents.filter((s) =>
     Boolean(getStudentStoredVector(s))
   ).length;
 
@@ -757,7 +781,7 @@ function KioskSessionContent() {
           <p className="text-xs font-mono text-slate-400 mt-1">
             Session ID: {sessionId || 'Not provided'} • Models:{' '}
             {modelsReady ? 'Ready' : 'Loading'} • Vectors: {parsedVectorsCount}/
-            {enrolledFaces.length}
+            {registeredStudents.length} • Max Dist: {MATCH_THRESHOLD}
             {lastDistance !== null ? ` • Last Dist: ${lastDistance}` : ''}
           </p>
         </div>
@@ -767,7 +791,9 @@ function KioskSessionContent() {
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-mono text-amber-300">
               <Clock className="h-3.5 w-3.5" />
               <span>
-                {isTwoHoursElapsed ? '2h Window Ended' : `2h Left: ${formatRemainingTime(timeLeftMs)}`}
+                {isTwoHoursElapsed
+                  ? '2h Window Ended'
+                  : `2h Left: ${formatRemainingTime(timeLeftMs)}`}
               </span>
             </span>
           )}
@@ -798,13 +824,13 @@ function KioskSessionContent() {
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
           <p className="text-xs text-slate-400">Marked Present</p>
           <p className="mt-1 text-2xl font-bold text-emerald-400">
-            {presentRecords.length}
+            {markedStudentsCount}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
           <p className="text-xs text-slate-400">People Left</p>
           <p className="mt-1 text-2xl font-bold text-amber-300">
-            {remainingStudents.length}
+            {peopleLeftCount}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
@@ -814,9 +840,9 @@ function KioskSessionContent() {
           </p>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <p className="text-xs text-slate-400">Cohort Total</p>
+          <p className="text-xs text-slate-400">Registered Students</p>
           <p className="mt-1 text-2xl font-bold text-white">
-            {cohortStudents.length}
+            {registeredStudents.length}
           </p>
         </div>
       </div>
@@ -931,7 +957,7 @@ function KioskSessionContent() {
               </div>
             )}
 
-            {remainingStudents.length > 0 && (
+            {peopleLeftCount > 0 && (
               <button
                 type="button"
                 disabled={markingAbsent}
@@ -941,7 +967,7 @@ function KioskSessionContent() {
                 <UserX className="h-4 w-4" />
                 {markingAbsent
                   ? 'Marking Remaining Absent...'
-                  : `Mark ${remainingStudents.length} Remaining Student(s) Absent Now`}
+                  : `Mark ${peopleLeftCount} Remaining Student(s) Absent Now`}
               </button>
             )}
           </section>
@@ -949,7 +975,7 @@ function KioskSessionContent() {
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-white">
-                Attendance Log ({presentRecords.length} marked • {remainingStudents.length} left)
+                Attendance Log ({markedStudentsCount} marked • {peopleLeftCount} left)
               </h2>
               <span className="text-xs font-semibold text-emerald-400">
                 {records.length} total
@@ -958,14 +984,14 @@ function KioskSessionContent() {
 
             {records.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                No attendance records logged yet. {remainingStudents.length} student(s) left.
+                No attendance records logged yet. {peopleLeftCount} registered student(s) left.
               </div>
             ) : (
               <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60 max-h-96 overflow-y-auto">
                 {records.map((item) => {
-                  const matchedStudent = resolveStudentForRecord(item);
+                  const matchedStudent = findRegisteredStudentForRecord(item);
                   const displayName =
-                    (matchedStudent ? getStudentName(matchedStudent) : '') ||
+                    (matchedStudent ? getStudentName(matchedStudent) : null) ||
                     item.student_name ||
                     'Student';
                   const displayMatric =
