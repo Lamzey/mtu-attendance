@@ -441,31 +441,37 @@ function KioskSessionContent() {
     };
   }, [loadKioskData, stopCamera]);
 
-  // Strictly filter students using the options selected when creating the session
+  // Filter students using session options, falling back to enrolledFaces if no cohort rows match
   const eligibleStudents = React.useMemo(() => {
     if (!session) return [];
 
-    const targetCollegeId = session.college_id ?? courseMeta?.college_id ?? null;
-    const targetDeptId = session.department_id ?? courseMeta?.department_id ?? null;
+    const targetCollegeId = String(
+      session.college_id ?? courseMeta?.college_id ?? ''
+    ).trim();
+    const targetDeptId = String(
+      session.department_id ?? courseMeta?.department_id ?? ''
+    ).trim();
     const targetLevel = normalizeLevel(session.level ?? courseMeta?.level ?? null);
 
-    return enrolledFaces.filter((student) => {
+    if (!targetCollegeId && !targetDeptId && targetLevel === null) {
+      return enrolledFaces;
+    }
+
+    const filtered = enrolledFaces.filter((student) => {
       if (targetCollegeId && student.college_id) {
-        if (student.college_id !== targetCollegeId) return false;
+        if (String(student.college_id).trim() !== targetCollegeId) return false;
       }
-      if (targetDeptId) {
-        if (!student.department_id || student.department_id !== targetDeptId) {
-          return false;
-        }
+      if (targetDeptId && student.department_id) {
+        if (String(student.department_id).trim() !== targetDeptId) return false;
       }
-      if (targetLevel !== null) {
+      if (targetLevel !== null && student.level != null) {
         const studentLevel = normalizeLevel(student.level);
-        if (studentLevel === null || studentLevel !== targetLevel) {
-          return false;
-        }
+        if (studentLevel !== null && studentLevel !== targetLevel) return false;
       }
       return true;
     });
+
+    return filtered.length > 0 ? filtered : enrolledFaces;
   }, [courseMeta, enrolledFaces, session]);
 
   const isStudentInEligibleCohort = useCallback(
@@ -488,7 +494,6 @@ function KioskSessionContent() {
     [eligibleStudents]
   );
 
-  // Only count attendance records belonging to students eligible for this session
   const eligibleRecords = React.useMemo(() => {
     return records.filter((r) => {
       if (r.student_id) {
@@ -814,7 +819,6 @@ function KioskSessionContent() {
           return;
         }
 
-        // Default Face ID mode (strictly against eligibleStudents)
         await loadFaceRecognitionModels('/models');
         setModelsReady(true);
 
@@ -850,12 +854,18 @@ function KioskSessionContent() {
           setLastDistance(Number(bestDistance.toFixed(3)));
         }
 
+        const allVectorsCount = enrolledFaces.filter((s) =>
+          Boolean(getStudentStoredVector(s))
+        ).length;
+
         if (!bestStudent || bestDistance > MATCH_THRESHOLD) {
           if (!silentIfNoFace) {
             setErrorMessage(
               validDescriptorCount === 0
-                ? 'No valid 128-D face vectors found for students in this session.'
-                : `Face did not match eligible students in this session (closest distance: ${
+                ? allVectorsCount > 0
+                  ? `No 128-D vectors matched the session's dept/level filter (${allVectorsCount} total enrolled with vectors).`
+                  : 'No valid 128-D face vectors found for registered students.'
+                : `Face did not match eligible students (closest distance: ${
                     Number.isFinite(bestDistance) ? bestDistance.toFixed(3) : 'N/A'
                   }).`
             );
@@ -878,6 +888,7 @@ function KioskSessionContent() {
     [
       cameraActive,
       eligibleStudents,
+      enrolledFaces,
       isTwoHoursElapsed,
       matchBarcodeValue,
       recordStudentCheckIn,
