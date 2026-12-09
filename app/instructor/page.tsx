@@ -55,6 +55,7 @@ interface AttendanceSession {
 type LecturerCategory = 'all' | 'open' | 'closed' | 'requests';
 
 const STORAGE_KEY = 'mtu_instructor_delete_requests_v1';
+const DELETION_CONFIRMED_STORAGE_KEY = 'mtu_super_admin_confirmed_deletions_v1';
 
 function InstructorContent() {
   const [categoryTab, setCategoryTab] = useState<LecturerCategory>('all');
@@ -63,6 +64,7 @@ function InstructorContent() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [requestedIds, setRequestedIds] = useState<string[]>([]);
+  const [localConfirmedIds, setLocalConfirmedIds] = useState<string[]>([]);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [selectedCollegeId, setSelectedCollegeId] = useState<string>('');
@@ -77,11 +79,18 @@ function InstructorContent() {
 
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
+      const savedReq = window.localStorage.getItem(STORAGE_KEY);
+      if (savedReq) {
+        const parsed: unknown = JSON.parse(savedReq);
         if (Array.isArray(parsed)) {
           setRequestedIds(parsed.filter((x): x is string => typeof x === 'string'));
+        }
+      }
+      const savedConf = window.localStorage.getItem(DELETION_CONFIRMED_STORAGE_KEY);
+      if (savedConf) {
+        const parsed: unknown = JSON.parse(savedConf);
+        if (Array.isArray(parsed)) {
+          setLocalConfirmedIds(parsed.filter((x): x is string => typeof x === 'string'));
         }
       }
     } catch {
@@ -249,7 +258,10 @@ function InstructorContent() {
   };
 
   const handleDeleteSession = async (targetSession: AttendanceSession) => {
-    const isConfirmed = Boolean(targetSession.deletion_confirmed);
+    const isConfirmed =
+      Boolean(targetSession.deletion_confirmed) ||
+      localConfirmedIds.includes(targetSession.id);
+
     if (!isConfirmed) {
       setErrorMessage(
         'Admin or Super Admin confirmation is required before deleting this session.'
@@ -261,16 +273,34 @@ function InstructorContent() {
     setStatusMessage(null);
     setDeletingId(targetSession.id);
 
-    await supabase.from('attendance').delete().eq('session_id', targetSession.id);
-    const { error } = await supabase
+    const { error: attError } = await supabase
+      .from('attendance')
+      .delete()
+      .eq('session_id', targetSession.id);
+
+    if (attError) {
+      setDeletingId(null);
+      setErrorMessage(`Could not clear session attendance: ${attError.message}`);
+      return;
+    }
+
+    const { data: deletedRows, error } = await supabase
       .from('sessions')
       .delete()
-      .eq('id', targetSession.id);
+      .eq('id', targetSession.id)
+      .select('id');
 
     setDeletingId(null);
 
     if (error) {
-      setErrorMessage(error.message);
+      setErrorMessage(`Could not delete session: ${error.message}`);
+      return;
+    }
+
+    if (!deletedRows || deletedRows.length === 0) {
+      setErrorMessage(
+        'Session was not deleted in Supabase (0 rows affected). Check RLS DELETE policy on public.sessions.'
+      );
       return;
     }
 
@@ -314,9 +344,10 @@ function InstructorContent() {
         (s) =>
           Boolean(s.deletion_requested) ||
           Boolean(s.deletion_confirmed) ||
-          requestedIds.includes(s.id)
+          requestedIds.includes(s.id) ||
+          localConfirmedIds.includes(s.id)
       ),
-    [requestedIds, sessions]
+    [localConfirmedIds, requestedIds, sessions]
   );
 
   const visibleSessions =
@@ -519,7 +550,9 @@ function InstructorContent() {
             </p>
           ) : (
             visibleSessions.map((session) => {
-              const isConfirmed = Boolean(session.deletion_confirmed);
+              const isConfirmed =
+                Boolean(session.deletion_confirmed) ||
+                localConfirmedIds.includes(session.id);
               const isRequested =
                 Boolean(session.deletion_requested) ||
                 requestedIds.includes(session.id);

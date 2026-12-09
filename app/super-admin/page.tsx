@@ -460,7 +460,7 @@ function SuperAdminContent() {
 
     if (error && error.message.includes('deletion_confirmed')) {
       setStatusMessage(
-        'Session deletion confirmed locally. Run the SQL snippet to add deletion_confirmed in Supabase for cross-device sync.'
+        'Session deletion confirmed locally. Add deletion_confirmed (boolean) in Supabase SQL Editor for cross-device sync.'
       );
       return;
     }
@@ -489,15 +489,23 @@ function SuperAdminContent() {
       return;
     }
 
-    const { error: sessError } = await supabase
+    const { data: deletedRows, error: sessError } = await supabase
       .from('sessions')
       .delete()
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .select('id');
 
     setBusySessionId(null);
 
     if (sessError) {
       setErrorMessage(`Could not delete session: ${sessError.message}`);
+      return;
+    }
+
+    if (!deletedRows || deletedRows.length === 0) {
+      setErrorMessage(
+        'Session was not deleted in Supabase (0 rows affected). Check RLS DELETE policy on public.sessions.'
+      );
       return;
     }
 
@@ -513,9 +521,19 @@ function SuperAdminContent() {
   ) => {
     setErrorMessage(null);
     setStatusMessage(null);
-    const { error } = await supabase.from(table).delete().eq('id', id);
+    const { data: deletedRows, error } = await supabase
+      .from(table)
+      .delete()
+      .eq('id', id)
+      .select('id');
     if (error) {
       setErrorMessage(error.message);
+      return;
+    }
+    if (!deletedRows || deletedRows.length === 0) {
+      setErrorMessage(
+        `Record was not deleted in ${table} (0 rows affected). Check RLS DELETE policy.`
+      );
       return;
     }
     if (table === 'colleges') setColleges((prev) => prev.filter((item) => item.id !== id));
