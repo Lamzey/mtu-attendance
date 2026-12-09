@@ -140,29 +140,53 @@ function InstructorContent() {
     const course = courses.find((c) => c.id === selectedCourseId) ?? null;
     const parsedLevel = Number.parseInt(selectedLevel, 10);
 
+    const candidatePayload: Record<string, unknown> = {
+      course_id: course ? course.id : null,
+      course_code: course ? course.code : null,
+      college_id: selectedCollegeId || course?.college_id || null,
+      department_id: selectedDeptId || course?.department_id || null,
+      level: Number.isNaN(parsedLevel) ? null : parsedLevel,
+      status: 'open',
+      opened_at: new Date().toISOString(),
+    };
+
     setCreating(true);
-    const { data, error } = await supabase
+    let insertRes = await supabase
       .from('sessions')
-      .insert({
-        course_id: course ? course.id : null,
-        course_code: course ? course.code : null,
-        college_id: selectedCollegeId || course?.college_id || null,
-        department_id: selectedDeptId || course?.department_id || null,
-        level: Number.isNaN(parsedLevel) ? null : parsedLevel,
-        status: 'open',
-        opened_at: new Date().toISOString(),
-      })
+      .insert(candidatePayload)
       .select('*')
       .single();
+
+    let attempts = 0;
+    while (insertRes.error && attempts < 5) {
+      const match = insertRes.error.message.match(
+        /Could not find the '([^']+)' column of 'sessions'/
+      );
+      const missingCol = match?.[1];
+      if (!missingCol || !(missingCol in candidatePayload)) {
+        break;
+      }
+      delete candidatePayload[missingCol];
+      attempts += 1;
+      insertRes = await supabase
+        .from('sessions')
+        .insert(candidatePayload)
+        .select('*')
+        .single();
+    }
     setCreating(false);
 
-    if (error) {
-      setErrorMessage(error.message);
+    if (insertRes.error) {
+      setErrorMessage(insertRes.error.message);
       return;
     }
 
-    if (data) {
-      setSessions((prev) => [data as AttendanceSession, ...prev]);
+    if (insertRes.data) {
+      const created = insertRes.data as AttendanceSession;
+      if (!created.course_code && course) {
+        created.course_code = course.code;
+      }
+      setSessions((prev) => [created, ...prev]);
       setStatusMessage('Attendance session opened.');
     }
   };
@@ -170,9 +194,10 @@ function InstructorContent() {
   const handleRequestDeletion = async (sessionId: string) => {
     setErrorMessage(null);
     setStatusMessage(null);
-    setLocalRequestedIds((prev) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
+    setLocalRequestedIds((prev) =>
+      prev.includes(sessionId) ? prev : [...prev, sessionId]
+    );
 
-    // Attempt to persist deletion_requested if column exists; ignore schema cache error if absent
     const { error } = await supabase
       .from('sessions')
       .update({ deletion_requested: true })
@@ -180,7 +205,9 @@ function InstructorContent() {
 
     if (!error) {
       setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, deletion_requested: true } : s))
+        prev.map((s) =>
+          s.id === sessionId ? { ...s, deletion_requested: true } : s
+        )
       );
     }
 
@@ -229,6 +256,15 @@ function InstructorContent() {
     if (!collegeId) return 'All Colleges';
     const found = colleges.find((c) => c.id === collegeId);
     return found ? found.acronym || found.name : collegeId.slice(0, 8);
+  };
+
+  const getCourseCode = (session: AttendanceSession) => {
+    if (session.course_code) return session.course_code;
+    if (session.course_id) {
+      const found = courses.find((c) => c.id === session.course_id);
+      if (found) return found.code;
+    }
+    return getDeptName(session.department_id);
   };
 
   return (
@@ -376,7 +412,7 @@ function InstructorContent() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-semibold text-white">
-                        {session.course_code || getDeptName(session.department_id)}
+                        {getCourseCode(session)}
                       </p>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -400,7 +436,8 @@ function InstructorContent() {
                       ) : null}
                     </div>
                     <p className="text-slate-400 mt-0.5">
-                      {getCollegeName(session.college_id)} • {getDeptName(session.department_id)}
+                      {getCollegeName(session.college_id)} •{' '}
+                      {getDeptName(session.department_id)}
                       {session.level ? ` • ${session.level}L` : ''}
                     </p>
                   </div>
