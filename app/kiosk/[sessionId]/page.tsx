@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  Barcode,
   Camera,
   CheckCircle2,
   Clock,
@@ -167,6 +168,13 @@ interface AttendanceSession {
   closed_at?: string | null;
 }
 
+interface CourseInfo {
+  id: string;
+  college_id?: string | null;
+  department_id?: string | null;
+  level?: number | string | null;
+}
+
 interface AttendanceRecord {
   id: string;
   session_id: string;
@@ -185,6 +193,8 @@ interface EnrolledStudentFace {
   name?: string | null;
   matric_number?: string | null;
   matric_no?: string | null;
+  barcode?: string | null;
+  student_code?: string | null;
   department_id?: string | null;
   college_id?: string | null;
   level?: number | string | null;
@@ -194,6 +204,16 @@ interface EnrolledStudentFace {
   embedding?: unknown;
   face_embedding?: unknown;
 }
+
+interface BarcodeDetectorLike {
+  detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+}
+
+interface BarcodeDetectorConstructorLike {
+  new (options?: { formats?: string[] }): BarcodeDetectorLike;
+}
+
+type ScanMode = 'face' | 'barcode';
 
 const MATCH_THRESHOLD = 0.62;
 const SESSION_DURATION_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -221,6 +241,18 @@ function getStudentMatric(student: EnrolledStudentFace): string {
   return String(student.matric_number ?? student.matric_no ?? '')
     .trim()
     .toUpperCase();
+}
+
+function getStudentBarcodeTokens(student: EnrolledStudentFace): string[] {
+  return [
+    student.matric_number,
+    student.matric_no,
+    student.barcode,
+    student.student_code,
+    student.id,
+  ]
+    .filter((v): v is string => Boolean(v && String(v).trim()))
+    .map((v) => String(v).trim().toUpperCase());
 }
 
 function getRecordIdentifier(record: AttendanceRecord): string {
@@ -255,8 +287,14 @@ function KioskSessionContent() {
   const autoAbsentRanRef = useRef<boolean>(false);
 
   const [session, setSession] = useState<AttendanceSession | null>(null);
+  const [courseMeta, setCourseMeta] = useState<CourseInfo | null>(null);
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [enrolledFaces, setEnrolledFaces] = useState<EnrolledStudentFace[]>([]);
+
+  // Face ID is default; barcode scanning is an optional mode
+  const [scanMode, setScanMode] = useState<ScanMode>('face');
+  const [manualBarcode, setManualBarcode] = useState<string>('');
+  const [barcodeSupported, setBarcodeSupported] = useState<boolean>(false);
 
   const [modelsReady, setModelsReady] = useState<boolean>(modelsLoaded);
   const [cameraActive, setCameraActive] = useState<boolean>(false);
@@ -268,6 +306,13 @@ function KioskSessionContent() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [lastDistance, setLastDistance] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as { BarcodeDetector?: BarcodeDetectorConstructorLike };
+      setBarcodeSupported(Boolean(win.BarcodeDetector));
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -296,8 +341,10 @@ function KioskSessionContent() {
     }
 
     try {
-      await loadFaceRecognitionModels('/models');
-      setModelsReady(true);
+      if (scanMode === 'face') {
+        await loadFaceRecognitionModels('/models');
+        setModelsReady(true);
+      }
 
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
@@ -324,7 +371,7 @@ function KioskSessionContent() {
           : 'Could not start camera or load face recognition models.'
       );
     }
-  }, []);
+  }, [scanMode]);
 
   const loadKioskData = useCallback(async () => {
     if (!sessionId) {
@@ -350,20 +397,28 @@ function KioskSessionContent() {
         throw new Error(attendanceRes.error.message);
       }
 
-      setSession((sessionRes.data ?? null) as AttendanceSession | null);
+      const loadedSession = (sessionRes.data ?? null) as AttendanceSession | null;
+      setSession(loadedSession);
       setRecords((attendanceRes.data ?? []) as AttendanceRecord[]);
+
+      if (loadedSession?.course_id) {
+        const courseRes = await supabase
+          .from('courses')
+          .select('id, college_id, department_id, level')
+          .eq('id', loadedSession.course_id)
+          .single();
+        if (!courseRes.error && courseRes.data) {
+          setCourseMeta(courseRes.data as CourseInfo);
+        } else {
+          setCourseMeta(null);
+        }
+      } else {
+        setCourseMeta(null);
+      }
 
       if (!studentsRes.error) {
         const loadedStudents = (studentsRes.data ?? []) as EnrolledStudentFace[];
         setEnrolledFaces(loadedStudents);
-        const validVectors = loadedStudents.filter((s) =>
-          Boolean(getStudentStoredVector(s))
-        );
-        if (loadedStudents.length > 0 && validVectors.length === 0) {
-          setErrorMessage(
-            'No valid 128-D face vectors found for registered students.'
-          );
-        }
       }
 
       if (!modelsLoaded) {
@@ -386,26 +441,42 @@ function KioskSessionContent() {
     };
   }, [loadKioskData, stopCamera]);
 
-  const cohortStudents = React.useMemo(() => {
-    if (!session) return enrolledFaces;
-    const sessionLevel = normalizeLevel(session.level);
+  // Strictly filter students using the options selected when creating the session
+  const eligibleStudents = React.useMemo(() => {
+    if (!session) return [];
 
-    const scoped = enrolledFaces.filter((student) => {
-      if (session.department_id && student.department_id) {
-        if (student.department_id !== session.department_id) return false;
+    const targetCollegeId = session.college_id ?? courseMeta?.college_id ?? null;
+    const targetDeptId = session.department_id ?? courseMeta?.department_id ?? null;
+    const targetLevel = normalizeLevel(session.level ?? courseMeta?.level ?? null);
+
+    return enrolledFaces.filter((student) => {
+      if (targetCollegeId && student.college_id) {
+        if (student.college_id !== targetCollegeId) return false;
       }
-      if (sessionLevel !== null && student.level != null) {
-        if (normalizeLevel(student.level) !== sessionLevel) return false;
+      if (targetDeptId) {
+        if (!student.department_id || student.department_id !== targetDeptId) {
+          return false;
+        }
+      }
+      if (targetLevel !== null) {
+        const studentLevel = normalizeLevel(student.level);
+        if (studentLevel === null || studentLevel !== targetLevel) {
+          return false;
+        }
       }
       return true;
     });
+  }, [courseMeta, enrolledFaces, session]);
 
-    return scoped.length > 0 ? scoped : enrolledFaces;
-  }, [enrolledFaces, session]);
+  const isStudentInEligibleCohort = useCallback(
+    (student: EnrolledStudentFace): boolean =>
+      eligibleStudents.some((s) => s.id === student.id),
+    [eligibleStudents]
+  );
 
   const resolveStudentForRecord = useCallback(
     (record: AttendanceRecord): EnrolledStudentFace | undefined => {
-      return enrolledFaces.find((s) => {
+      return eligibleStudents.find((s) => {
         if (record.student_id && s.id === record.student_id) return true;
         const recMatric = String(record.matric_number ?? record.matric_no ?? '')
           .trim()
@@ -414,31 +485,45 @@ function KioskSessionContent() {
         return Boolean(recMatric && stuMatric && recMatric === stuMatric);
       });
     },
-    [enrolledFaces]
+    [eligibleStudents]
   );
 
-  const presentRecords = records.filter(
+  // Only count attendance records belonging to students eligible for this session
+  const eligibleRecords = React.useMemo(() => {
+    return records.filter((r) => {
+      if (r.student_id) {
+        return eligibleStudents.some((s) => s.id === r.student_id);
+      }
+      const recMatric = String(r.matric_number ?? r.matric_no ?? '')
+        .trim()
+        .toUpperCase();
+      if (!recMatric) return false;
+      return eligibleStudents.some((s) => getStudentMatric(s) === recMatric);
+    });
+  }, [eligibleStudents, records]);
+
+  const presentRecords = eligibleRecords.filter(
     (r) => (r.status || 'present').toLowerCase() === 'present'
   );
-  const absentRecords = records.filter(
+  const absentRecords = eligibleRecords.filter(
     (r) => (r.status || '').toLowerCase() === 'absent'
   );
 
   const isStudentAccountedFor = useCallback(
     (student: EnrolledStudentFace): boolean => {
       const stuMatric = getStudentMatric(student);
-      return records.some((r) => {
+      return eligibleRecords.some((r) => {
         if (r.student_id && r.student_id === student.id) return true;
         const recMatric = String(r.matric_number ?? r.matric_no ?? '')
           .trim()
           .toUpperCase();
-        return Boolean(stuMatric && recMatric && stuMatric === recMatric);
+        return Boolean(stuMatric && recMatric && recMatric === stuMatric);
       });
     },
-    [records]
+    [eligibleRecords]
   );
 
-  const remainingStudents = cohortStudents.filter(
+  const remainingStudents = eligibleStudents.filter(
     (student) => !isStudentAccountedFor(student)
   );
 
@@ -449,12 +534,91 @@ function KioskSessionContent() {
   const timeLeftMs = Number.isFinite(deadlineMs) ? deadlineMs - nowMs : Number.NaN;
   const isTwoHoursElapsed = Number.isFinite(timeLeftMs) && timeLeftMs <= 0;
 
+  const recordStudentCheckIn = useCallback(
+    async (student: EnrolledStudentFace, methodLabel: 'Face ID' | 'Barcode') => {
+      if (!session || !sessionId) return;
+
+      if (!isStudentInEligibleCohort(student)) {
+        setErrorMessage(
+          `${getStudentName(student)} does not match the department/level selected for this session.`
+        );
+        return;
+      }
+
+      const studentName = getStudentName(student);
+      const matricNumber = getStudentMatric(student);
+
+      const alreadyCheckedIn = eligibleRecords.some((r) => {
+        const recId = getRecordIdentifier(r);
+        return (
+          (matricNumber && recId === matricNumber) ||
+          recId === student.id.toUpperCase() ||
+          (r.student_id && r.student_id === student.id)
+        );
+      });
+
+      if (alreadyCheckedIn) {
+        setStatusMessage(
+          `${studentName}${matricNumber ? ` (${matricNumber})` : ''} is already marked present.`
+        );
+        return;
+      }
+
+      const candidatePayload: Record<string, unknown> = {
+        session_id: sessionId,
+        student_id: student.id,
+        student_name: studentName,
+        matric_number: matricNumber || 'N/A',
+        matric_no: matricNumber || 'N/A',
+        status: 'present',
+      };
+
+      let insertRes = await supabase
+        .from('attendance')
+        .insert(candidatePayload)
+        .select()
+        .single();
+
+      let attempts = 0;
+      while (insertRes.error && attempts < 4) {
+        const match = insertRes.error.message.match(
+          /Could not find the '([^']+)' column of 'attendance'/
+        );
+        const missingCol = match?.[1];
+        if (!missingCol || !(missingCol in candidatePayload)) {
+          break;
+        }
+        delete candidatePayload[missingCol];
+        attempts += 1;
+        insertRes = await supabase
+          .from('attendance')
+          .insert(candidatePayload)
+          .select()
+          .single();
+      }
+
+      if (insertRes.error) {
+        throw new Error(insertRes.error.message);
+      }
+
+      if (insertRes.data) {
+        setRecords((prev) => [insertRes.data as AttendanceRecord, ...prev]);
+      }
+
+      setErrorMessage(null);
+      setStatusMessage(
+        `${methodLabel} matched: ${studentName}${matricNumber ? ` (${matricNumber})` : ''} marked present.`
+      );
+    },
+    [eligibleRecords, isStudentInEligibleCohort, session, sessionId]
+  );
+
   const markRemainingAsAbsent = useCallback(
     async (isAutomatic: boolean) => {
       if (!session || !sessionId || markingAbsent) return;
       if (remainingStudents.length === 0) {
         if (!isAutomatic) {
-          setStatusMessage('All cohort students are already accounted for.');
+          setStatusMessage('All eligible session students are already accounted for.');
         }
         return;
       }
@@ -554,6 +718,43 @@ function KioskSessionContent() {
     void markRemainingAsAbsent(true);
   }, [isTwoHoursElapsed, loading, markRemainingAsAbsent, remainingStudents.length, session]);
 
+  const matchBarcodeValue = useCallback(
+    async (rawCode: string, silentIfEmpty: boolean) => {
+      const normalized = rawCode.trim().toUpperCase();
+      if (!normalized) {
+        if (!silentIfEmpty) {
+          setErrorMessage('Enter or scan a student barcode or matric number.');
+        }
+        return;
+      }
+
+      if (!session || session.status === 'closed' || isTwoHoursElapsed) {
+        setErrorMessage('This attendance session is closed.');
+        return;
+      }
+
+      const matched = eligibleStudents.find((student) =>
+        getStudentBarcodeTokens(student).includes(normalized)
+      );
+
+      if (!matched) {
+        const outsideCohort = enrolledFaces.find((student) =>
+          getStudentBarcodeTokens(student).includes(normalized)
+        );
+        setErrorMessage(
+          outsideCohort
+            ? `${getStudentName(outsideCohort)} belongs to a different department or level than this session.`
+            : `No eligible student found matching code "${normalized}".`
+        );
+        return;
+      }
+
+      await recordStudentCheckIn(matched, 'Barcode');
+      setManualBarcode('');
+    },
+    [eligibleStudents, enrolledFaces, isTwoHoursElapsed, recordStudentCheckIn, session]
+  );
+
   const runFaceCheck = useCallback(
     async (silentIfNoFace: boolean) => {
       if (scanBusyRef.current) return;
@@ -576,6 +777,44 @@ function KioskSessionContent() {
       setScanning(true);
 
       try {
+        if (scanMode === 'barcode') {
+          const win = window as unknown as {
+            BarcodeDetector?: BarcodeDetectorConstructorLike;
+          };
+          if (!win.BarcodeDetector) {
+            if (!silentIfNoFace) {
+              setErrorMessage(
+                'Browser BarcodeDetector is not supported here. Use the barcode input box below.'
+              );
+            }
+            return;
+          }
+
+          await waitForVideoReady(videoEl);
+          const detector = new win.BarcodeDetector({
+            formats: [
+              'code_128',
+              'code_39',
+              'ean_13',
+              'ean_8',
+              'upc_a',
+              'upc_e',
+              'qr_code',
+            ],
+          });
+          const detected = await detector.detect(videoEl);
+          const codeValue = detected.find((d) => d.rawValue?.trim())?.rawValue ?? '';
+          if (!codeValue) {
+            if (!silentIfNoFace) {
+              setErrorMessage('No barcode detected in camera frame.');
+            }
+            return;
+          }
+          await matchBarcodeValue(codeValue, true);
+          return;
+        }
+
+        // Default Face ID mode (strictly against eligibleStudents)
         await loadFaceRecognitionModels('/models');
         setModelsReady(true);
 
@@ -591,7 +830,7 @@ function KioskSessionContent() {
         let bestDistance = Number.POSITIVE_INFINITY;
         let validDescriptorCount = 0;
 
-        for (const student of enrolledFaces) {
+        for (const student of eligibleStudents) {
           const storedDescriptor = getStudentStoredVector(student);
           if (!storedDescriptor) continue;
           validDescriptorCount += 1;
@@ -615,8 +854,8 @@ function KioskSessionContent() {
           if (!silentIfNoFace) {
             setErrorMessage(
               validDescriptorCount === 0
-                ? 'No valid 128-D face vectors found for registered students.'
-                : `Face did not match enrolled students (closest distance: ${
+                ? 'No valid 128-D face vectors found for students in this session.'
+                : `Face did not match eligible students in this session (closest distance: ${
                     Number.isFinite(bestDistance) ? bestDistance.toFixed(3) : 'N/A'
                   }).`
             );
@@ -624,75 +863,11 @@ function KioskSessionContent() {
           return;
         }
 
-        setErrorMessage(null);
-
-        const studentName = getStudentName(bestStudent);
-        const matricNumber = getStudentMatric(bestStudent);
-
-        const alreadyCheckedIn = records.some((r) => {
-          const recId = getRecordIdentifier(r);
-          return (
-            (matricNumber && recId === matricNumber) ||
-            recId === bestStudent.id.toUpperCase() ||
-            (r.student_id && r.student_id === bestStudent.id)
-          );
-        });
-
-        if (alreadyCheckedIn) {
-          setStatusMessage(
-            `${studentName}${matricNumber ? ` (${matricNumber})` : ''} is already marked present.`
-          );
-          return;
-        }
-
-        const candidatePayload: Record<string, unknown> = {
-          session_id: sessionId,
-          student_id: bestStudent.id,
-          student_name: studentName,
-          matric_number: matricNumber || 'N/A',
-          matric_no: matricNumber || 'N/A',
-          status: 'present',
-        };
-
-        let insertRes = await supabase
-          .from('attendance')
-          .insert(candidatePayload)
-          .select()
-          .single();
-
-        let attempts = 0;
-        while (insertRes.error && attempts < 4) {
-          const match = insertRes.error.message.match(
-            /Could not find the '([^']+)' column of 'attendance'/
-          );
-          const missingCol = match?.[1];
-          if (!missingCol || !(missingCol in candidatePayload)) {
-            break;
-          }
-          delete candidatePayload[missingCol];
-          attempts += 1;
-          insertRes = await supabase
-            .from('attendance')
-            .insert(candidatePayload)
-            .select()
-            .single();
-        }
-
-        if (insertRes.error) {
-          throw new Error(insertRes.error.message);
-        }
-
-        if (insertRes.data) {
-          setRecords((prev) => [insertRes.data as AttendanceRecord, ...prev]);
-        }
-
-        setStatusMessage(
-          `Face ID matched: ${studentName}${matricNumber ? ` (${matricNumber})` : ''} marked present.`
-        );
+        await recordStudentCheckIn(bestStudent, 'Face ID');
       } catch (err) {
         if (!silentIfNoFace) {
           setErrorMessage(
-            err instanceof Error ? err.message : 'Face ID check-in failed.'
+            err instanceof Error ? err.message : 'Attendance check-in failed.'
           );
         }
       } finally {
@@ -700,7 +875,15 @@ function KioskSessionContent() {
         setScanning(false);
       }
     },
-    [cameraActive, enrolledFaces, isTwoHoursElapsed, records, session, sessionId]
+    [
+      cameraActive,
+      eligibleStudents,
+      isTwoHoursElapsed,
+      matchBarcodeValue,
+      recordStudentCheckIn,
+      scanMode,
+      session,
+    ]
   );
 
   useEffect(() => {
@@ -741,7 +924,7 @@ function KioskSessionContent() {
     };
   }, [autoScanEnabled, cameraActive, isTwoHoursElapsed, runFaceCheck, session]);
 
-  const parsedVectorsCount = enrolledFaces.filter((s) =>
+  const parsedVectorsCount = eligibleStudents.filter((s) =>
     Boolean(getStudentStoredVector(s))
   ).length;
 
@@ -759,13 +942,15 @@ function KioskSessionContent() {
             Back to Lecturer Console
           </Link>
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            Face ID Attendance Kiosk
+            Attendance Kiosk
           </h1>
           <p className="text-xs font-mono text-slate-400 mt-1">
-            Session ID: {sessionId || 'Not provided'} • Models:{' '}
-            {modelsReady ? 'Ready' : 'Loading'} • Vectors: {parsedVectorsCount}/
-            {enrolledFaces.length}
-            {lastDistance !== null ? ` • Last Dist: ${lastDistance}` : ''}
+            Session ID: {sessionId || 'Not provided'} • Mode:{' '}
+            {scanMode === 'face' ? 'Face ID (Default)' : 'Barcode (Optional)'} • Vectors:{' '}
+            {parsedVectorsCount}/{eligibleStudents.length}
+            {lastDistance !== null && scanMode === 'face'
+              ? ` • Last Dist: ${lastDistance}`
+              : ''}
           </p>
         </div>
 
@@ -823,9 +1008,9 @@ function KioskSessionContent() {
           </p>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-          <p className="text-xs text-slate-400">Registered Students</p>
+          <p className="text-xs text-slate-400">Session Students</p>
           <p className="mt-1 text-2xl font-bold text-white">
-            {cohortStudents.length}
+            {eligibleStudents.length}
           </p>
         </div>
       </div>
@@ -861,12 +1046,42 @@ function KioskSessionContent() {
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Live Face Scanner</h2>
-              <span className="text-xs text-slate-400">
-                {session.course_code || 'Session'}
-                {session.level ? ` • ${session.level}L` : ''}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-white">
+                {scanMode === 'face' ? 'Live Face Scanner' : 'Barcode Scanner (Optional)'}
+              </h2>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScanMode('face');
+                    setErrorMessage(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                    scanMode === 'face'
+                      ? 'bg-emerald-600 text-white'
+                      : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <ScanFace className="h-3.5 w-3.5" />
+                  <span>Face ID</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScanMode('barcode');
+                    setErrorMessage(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                    scanMode === 'barcode'
+                      ? 'bg-sky-600 text-white'
+                      : 'border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Barcode className="h-3.5 w-3.5" />
+                  <span>Barcode</span>
+                </button>
+              </div>
             </div>
 
             <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-slate-950 aspect-video flex items-center justify-center">
@@ -886,13 +1101,45 @@ function KioskSessionContent() {
               {cameraActive && (
                 <div className="absolute bottom-2.5 left-2.5 rounded-lg bg-slate-950/80 px-2.5 py-1 text-[11px] font-medium text-emerald-300 border border-slate-800">
                   {scanning
-                    ? 'Scanning face...'
+                    ? scanMode === 'face'
+                      ? 'Scanning face...'
+                      : 'Scanning barcode...'
                     : autoScanEnabled
-                      ? 'Auto-scanning active'
+                      ? scanMode === 'face'
+                        ? 'Auto-scanning face'
+                        : 'Auto-scanning barcode'
                       : 'Auto-scan paused'}
                 </div>
               )}
             </div>
+
+            {scanMode === 'barcode' && !isSessionClosed && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void matchBarcodeValue(manualBarcode, false);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={manualBarcode}
+                  onChange={(e) => setManualBarcode(e.target.value)}
+                  placeholder={
+                    barcodeSupported
+                      ? 'Scan barcode or type matric / code...'
+                      : 'Type or scan matric / barcode...'
+                  }
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs text-white placeholder-slate-500"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                >
+                  Match Code
+                </button>
+              </form>
+            )}
 
             {isSessionClosed ? (
               <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-4 text-sm text-amber-200">
@@ -917,8 +1164,16 @@ function KioskSessionContent() {
                       onClick={() => void runFaceCheck(false)}
                       className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                     >
-                      <ScanFace className="h-4 w-4" />
-                      {scanning ? 'Scanning Face...' : 'Scan Now'}
+                      {scanMode === 'face' ? (
+                        <ScanFace className="h-4 w-4" />
+                      ) : (
+                        <Barcode className="h-4 w-4" />
+                      )}
+                      {scanning
+                        ? 'Scanning...'
+                        : scanMode === 'face'
+                          ? 'Scan Face Now'
+                          : 'Scan Barcode Now'}
                     </button>
                     <button
                       type="button"
@@ -961,17 +1216,17 @@ function KioskSessionContent() {
                 Attendance Log ({presentRecords.length} marked • {remainingStudents.length} left)
               </h2>
               <span className="text-xs font-semibold text-emerald-400">
-                {records.length} total
+                {eligibleRecords.length} total
               </span>
             </div>
 
-            {records.length === 0 ? (
+            {eligibleRecords.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                No attendance records logged yet. {remainingStudents.length} registered student(s) left.
+                No attendance records logged yet. {remainingStudents.length} session student(s) left.
               </div>
             ) : (
               <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60 max-h-96 overflow-y-auto">
-                {records.map((item) => {
+                {eligibleRecords.map((item) => {
                   const matchedStudent = resolveStudentForRecord(item);
                   const displayName =
                     (matchedStudent ? getStudentName(matchedStudent) : '') ||
