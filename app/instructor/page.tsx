@@ -1,14 +1,17 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Camera,
   CheckCircle2,
+  FolderKanban,
+  Lock,
   Plus,
   RefreshCw,
   ShieldAlert,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import AppNavbar from '../components/AppNavbar';
 import { supabase } from '../../src/lib/supabase';
@@ -49,12 +52,17 @@ interface AttendanceSession {
   deletion_confirmed?: boolean | null;
 }
 
+type LecturerCategory = 'all' | 'open' | 'closed' | 'requests';
+
+const STORAGE_KEY = 'mtu_instructor_delete_requests_v1';
+
 function InstructorContent() {
+  const [categoryTab, setCategoryTab] = useState<LecturerCategory>('all');
   const [colleges, setColleges] = useState<College[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
-  const [localRequestedIds, setLocalRequestedIds] = useState<string[]>([]);
+  const [requestedIds, setRequestedIds] = useState<string[]>([]);
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [selectedCollegeId, setSelectedCollegeId] = useState<string>('');
@@ -66,6 +74,29 @@ function InstructorContent() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setRequestedIds(parsed.filter((x): x is string => typeof x === 'string'));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistRequestedIds = (nextIds: string[]) => {
+    setRequestedIds(nextIds);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextIds));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const loadInstructorData = useCallback(async () => {
     setLoading(true);
@@ -194,9 +225,10 @@ function InstructorContent() {
   const handleRequestDeletion = async (sessionId: string) => {
     setErrorMessage(null);
     setStatusMessage(null);
-    setLocalRequestedIds((prev) =>
-      prev.includes(sessionId) ? prev : [...prev, sessionId]
-    );
+    const nextIds = requestedIds.includes(sessionId)
+      ? requestedIds
+      : [...requestedIds, sessionId];
+    persistRequestedIds(nextIds);
 
     const { error } = await supabase
       .from('sessions')
@@ -212,7 +244,7 @@ function InstructorContent() {
     }
 
     setStatusMessage(
-      'Deletion request sent to Admin / Super Admin for confirmation.'
+      'Deletion request recorded under Delete Requests for Admin / Super Admin confirmation.'
     );
   };
 
@@ -243,6 +275,7 @@ function InstructorContent() {
     }
 
     setSessions((prev) => prev.filter((s) => s.id !== targetSession.id));
+    persistRequestedIds(requestedIds.filter((id) => id !== targetSession.id));
     setStatusMessage('Session deleted after Admin/Super Admin confirmation.');
   };
 
@@ -267,6 +300,66 @@ function InstructorContent() {
     return getDeptName(session.department_id);
   };
 
+  const openSessions = useMemo(
+    () => sessions.filter((s) => s.status === 'open'),
+    [sessions]
+  );
+  const closedSessions = useMemo(
+    () => sessions.filter((s) => s.status !== 'open'),
+    [sessions]
+  );
+  const requestSessions = useMemo(
+    () =>
+      sessions.filter(
+        (s) =>
+          Boolean(s.deletion_requested) ||
+          Boolean(s.deletion_confirmed) ||
+          requestedIds.includes(s.id)
+      ),
+    [requestedIds, sessions]
+  );
+
+  const visibleSessions =
+    categoryTab === 'all'
+      ? sessions
+      : categoryTab === 'open'
+        ? openSessions
+        : categoryTab === 'closed'
+          ? closedSessions
+          : requestSessions;
+
+  const categoryTabs: {
+    id: LecturerCategory;
+    label: string;
+    count: number;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: 'all',
+      label: 'All Sessions',
+      count: sessions.length,
+      icon: <FolderKanban className="h-3.5 w-3.5" />,
+    },
+    {
+      id: 'open',
+      label: 'Open Sessions',
+      count: openSessions.length,
+      icon: <Unlock className="h-3.5 w-3.5" />,
+    },
+    {
+      id: 'closed',
+      label: 'Closed Sessions',
+      count: closedSessions.length,
+      icon: <Lock className="h-3.5 w-3.5" />,
+    },
+    {
+      id: 'requests',
+      label: 'Delete Requests',
+      count: requestSessions.length,
+      icon: <ShieldAlert className="h-3.5 w-3.5" />,
+    },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -275,7 +368,7 @@ function InstructorContent() {
             Lecturer Attendance Console
           </h1>
           <p className="text-sm text-slate-400">
-            Create sessions scoped to college, department, and level, open the kiosk, or delete sessions after Admin/Super Admin confirmation.
+            Browse sessions by category, open kiosks, request session deletion, or delete once confirmed by Admin / Super Admin.
           </p>
         </div>
 
@@ -287,6 +380,31 @@ function InstructorContent() {
           <RefreshCw className="h-3.5 w-3.5" />
           <span>Refresh</span>
         </button>
+      </div>
+
+      {/* Lecturer Category Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+        {categoryTabs.map((tab) => {
+          const active = categoryTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCategoryTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                active
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+              <span className="rounded-full bg-black/30 px-1.5 py-0.5 text-[10px]">
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {errorMessage && (
@@ -390,19 +508,21 @@ function InstructorContent() {
 
         <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
           <h2 className="text-base font-semibold text-white">
-            Sessions ({sessions.length})
+            Sessions ({visibleSessions.length})
           </h2>
 
           {loading ? (
             <p className="text-sm text-slate-400">Loading sessions...</p>
-          ) : sessions.length === 0 ? (
-            <p className="text-sm text-slate-400">No attendance sessions yet.</p>
+          ) : visibleSessions.length === 0 ? (
+            <p className="text-sm text-slate-400">
+              No sessions in this category yet.
+            </p>
           ) : (
-            sessions.map((session) => {
+            visibleSessions.map((session) => {
               const isConfirmed = Boolean(session.deletion_confirmed);
               const isRequested =
                 Boolean(session.deletion_requested) ||
-                localRequestedIds.includes(session.id);
+                requestedIds.includes(session.id);
 
               return (
                 <div
