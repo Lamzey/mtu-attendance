@@ -104,23 +104,37 @@ function euclideanDistance(a: number[], b: number[]): number {
 }
 
 function parseDescriptor(raw: unknown): number[] | null {
-  if (Array.isArray(raw) && raw.length > 0 && raw.every((n) => typeof n === 'number')) {
-    return raw;
+  if (Array.isArray(raw)) {
+    const nums = raw.filter(
+      (n): n is number => typeof n === 'number' && Number.isFinite(n)
+    );
+    return nums.length > 0 && nums.length === raw.length ? nums : null;
   }
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const values = Object.values(raw as Record<string, unknown>);
-    if (values.length > 0 && values.every((n) => typeof n === 'number')) {
-      return values;
-    }
+
+  if (raw && typeof raw === 'object') {
+    const entries: unknown[] = Object.values(raw as Record<string, unknown>);
+    const nums = entries.filter(
+      (n): n is number => typeof n === 'number' && Number.isFinite(n)
+    );
+    return nums.length > 0 && nums.length === entries.length ? nums : null;
   }
+
   if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
     try {
-      const parsed: unknown = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(trimmed);
       return parseDescriptor(parsed);
     } catch {
-      return null;
+      const parts = trimmed
+        .replace(/^\[|\]$/g, '')
+        .split(',')
+        .map((s) => Number(s.trim()));
+      const valid = parts.filter((n) => Number.isFinite(n));
+      return valid.length > 0 && valid.length === parts.length ? valid : null;
     }
   }
+
   return null;
 }
 
@@ -153,13 +167,24 @@ interface EnrolledStudentFace {
   name?: string | null;
   matric_number?: string | null;
   matric_no?: string | null;
+  face_vector?: unknown;
   face_descriptor?: unknown;
   descriptor?: unknown;
   embedding?: unknown;
   face_embedding?: unknown;
 }
 
-const MATCH_THRESHOLD = 0.6;
+const MATCH_THRESHOLD = 0.62;
+
+function getStudentStoredVector(student: EnrolledStudentFace): number[] | null {
+  return parseDescriptor(
+    student.face_vector ??
+      student.face_descriptor ??
+      student.descriptor ??
+      student.embedding ??
+      student.face_embedding
+  );
+}
 
 function KioskSessionContent() {
   const params = useParams<{ sessionId: string }>();
@@ -322,14 +347,13 @@ function KioskSessionContent() {
         let validDescriptorCount = 0;
 
         for (const student of enrolledFaces) {
-          const storedDescriptor = parseDescriptor(
-            student.face_descriptor ??
-              student.descriptor ??
-              student.embedding ??
-              student.face_embedding
-          );
+          const storedDescriptor = getStudentStoredVector(student);
           if (!storedDescriptor) continue;
           validDescriptorCount += 1;
+
+          if (storedDescriptor.length !== liveDescriptor.length) {
+            continue;
+          }
 
           const dist = euclideanDistance(liveDescriptor, storedDescriptor);
           if (dist < bestDistance) {
@@ -346,7 +370,7 @@ function KioskSessionContent() {
           if (!silentIfNoFace) {
             setErrorMessage(
               validDescriptorCount === 0
-                ? 'No face descriptors found on enrolled student rows.'
+                ? 'No face_vector descriptors found on enrolled student rows.'
                 : `Face did not match enrolled students (closest distance: ${
                     Number.isFinite(bestDistance) ? bestDistance.toFixed(3) : 'N/A'
                   }).`
@@ -441,6 +465,10 @@ function KioskSessionContent() {
     };
   }, [autoScanEnabled, cameraActive, runFaceCheck, session]);
 
+  const parsedVectorsCount = enrolledFaces.filter((s) =>
+    Boolean(getStudentStoredVector(s))
+  ).length;
+
   const isSessionClosed = session?.status === 'closed';
 
   return (
@@ -459,7 +487,8 @@ function KioskSessionContent() {
           </h1>
           <p className="text-xs font-mono text-slate-400 mt-1">
             Session ID: {sessionId || 'Not provided'} • Models:{' '}
-            {modelsReady ? 'Ready' : 'Loading'} • Enrolled Faces: {enrolledFaces.length}
+            {modelsReady ? 'Ready' : 'Loading'} • Vectors: {parsedVectorsCount}/
+            {enrolledFaces.length}
             {lastDistance !== null ? ` • Last Dist: ${lastDistance}` : ''}
           </p>
         </div>
