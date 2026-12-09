@@ -1,19 +1,16 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
-  CalendarPlus,
   Camera,
   CheckCircle2,
-  Clock,
+  Plus,
   RefreshCw,
-  Square,
-  Users,
+  ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import AppNavbar from '../components/AppNavbar';
-import StartSessionModal from '../components/StartSessionModal';
 import { supabase } from '../../src/lib/supabase';
 
 interface College {
@@ -35,8 +32,7 @@ interface Course {
   title: string;
   college_id: string | null;
   department_id: string | null;
-  level: number | null;
-  assigned_instructor_id?: string | null;
+  level: number | string | null;
 }
 
 interface AttendanceSession {
@@ -45,81 +41,48 @@ interface AttendanceSession {
   course_code?: string | null;
   college_id: string | null;
   department_id: string | null;
-  level: number | null;
-  instructor_id: string | null;
+  level: number | string | null;
   status: string;
   opened_at?: string | null;
-  auto_close_at?: string | null;
   closed_at?: string | null;
-  created_at?: string | null;
+  deletion_requested?: boolean | null;
+  deletion_confirmed?: boolean | null;
 }
 
-interface AttendanceRecord {
-  id: string;
-  session_id: string;
-  student_name?: string | null;
-  matric_number?: string | null;
-  status?: string | null;
-  marked_at?: string | null;
-  checked_in_at?: string | null;
-}
-
-const DEFAULT_INSTRUCTOR_ID = '6356d1c8-77d7-4512-8586-db986a954d63';
-
-export default function InstructorDashboardPage() {
-  const router = useRouter();
-
-  const [instructorId, setInstructorId] = useState<string>(DEFAULT_INSTRUCTOR_ID);
-  const [defaultCollegeId, setDefaultCollegeId] = useState<string | null>(null);
-  const [defaultDepartmentId, setDefaultDepartmentId] = useState<string | null>(null);
-
+function InstructorContent() {
   const [colleges, setColleges] = useState<College[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [attendanceRows, setAttendanceRows] = useState<AttendanceRecord[]>([]);
+  const [localRequestedIds, setLocalRequestedIds] = useState<string[]>([]);
 
-  const [isStartModalOpen, setIsStartModalOpen] = useState<boolean>(false);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [selectedCollegeId, setSelectedCollegeId] = useState<string>('');
+  const [selectedDeptId, setSelectedDeptId] = useState<string>('');
+  const [selectedLevel, setSelectedLevel] = useState<string>('100');
+
   const [loading, setLoading] = useState<boolean>(true);
-  const [closingSessionId, setClosingSessionId] = useState<string | null>(null);
+  const [creating, setCreating] = useState<boolean>(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const loadAttendanceForSession = useCallback(async (sessionId: string) => {
-    const { data, error } = await supabase
-      .from('attendance')
-      .select('*')
-      .eq('session_id', sessionId);
-
-    if (error) {
-      setErrorMessage(error.message);
-      return;
-    }
-
-    setAttendanceRows((data ?? []) as AttendanceRecord[]);
-  }, []);
-
-  const loadDashboardData = useCallback(async () => {
+  const loadInstructorData = useCallback(async () => {
     setLoading(true);
     setErrorMessage(null);
 
     try {
-      const { data: authData } = await supabase.auth.getUser();
-      const resolvedInstructorId = authData.user?.id || DEFAULT_INSTRUCTOR_ID;
-      setInstructorId(resolvedInstructorId);
-
       const [collegesRes, departmentsRes, coursesRes, sessionsRes] = await Promise.all([
         supabase.from('colleges').select('id, acronym, name').order('name'),
         supabase.from('departments').select('id, college_id, code, name').order('name'),
         supabase
           .from('courses')
-          .select('id, code, title, college_id, department_id, level, assigned_instructor_id')
+          .select('id, code, title, college_id, department_id, level')
           .order('code'),
         supabase
           .from('sessions')
           .select('*')
-          .order('opened_at', { ascending: false })
-          .limit(25),
+          .order('opened_at', { ascending: false }),
       ]);
 
       if (collegesRes.error) throw new Error(collegesRes.error.message);
@@ -128,323 +91,377 @@ export default function InstructorDashboardPage() {
       if (sessionsRes.error) throw new Error(sessionsRes.error.message);
 
       const loadedColleges = (collegesRes.data ?? []) as College[];
-      const loadedDepartments = (departmentsRes.data ?? []) as Department[];
+      const loadedDepts = (departmentsRes.data ?? []) as Department[];
       const loadedCourses = (coursesRes.data ?? []) as Course[];
       const loadedSessions = (sessionsRes.data ?? []) as AttendanceSession[];
 
       setColleges(loadedColleges);
-      setDepartments(loadedDepartments);
+      setDepartments(loadedDepts);
       setCourses(loadedCourses);
       setSessions(loadedSessions);
 
-      const assignedCourse = loadedCourses.find(
-        (c) => c.assigned_instructor_id === resolvedInstructorId
-      );
-      const fallbackDept = loadedDepartments[0] ?? null;
-      const resolvedDeptId = assignedCourse?.department_id ?? fallbackDept?.id ?? null;
-      const matchedDept = loadedDepartments.find((d) => d.id === resolvedDeptId);
-      const resolvedCollegeId =
-        assignedCourse?.college_id ??
-        matchedDept?.college_id ??
-        loadedColleges[0]?.id ??
-        null;
-
-      setDefaultCollegeId(resolvedCollegeId);
-      setDefaultDepartmentId(resolvedDeptId);
-
-      const openSession =
-        loadedSessions.find((s) => s.status === 'open') ?? loadedSessions[0] ?? null;
-
-      if (openSession) {
-        setActiveSessionId(openSession.id);
-        await loadAttendanceForSession(openSession.id);
-      } else {
-        setActiveSessionId(null);
-        setAttendanceRows([]);
+      if (loadedColleges[0]) {
+        setSelectedCollegeId((prev) => prev || loadedColleges[0].id);
+      }
+      if (loadedDepts[0]) {
+        setSelectedDeptId((prev) => prev || loadedDepts[0].id);
+      }
+      if (loadedCourses[0]) {
+        setSelectedCourseId((prev) => prev || loadedCourses[0].id);
       }
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to load instructor dashboard.'
+        err instanceof Error ? err.message : 'Failed to load lecturer data.'
       );
     } finally {
       setLoading(false);
     }
-  }, [loadAttendanceForSession]);
+  }, []);
 
   useEffect(() => {
-    void loadDashboardData();
-  }, [loadDashboardData]);
+    void loadInstructorData();
+  }, [loadInstructorData]);
 
-  const handleSessionStarted = async (session: AttendanceSession) => {
-    setIsStartModalOpen(false);
-    setSessions((prev) => [session, ...prev.filter((item) => item.id !== session.id)]);
-    setActiveSessionId(session.id);
-    await loadAttendanceForSession(session.id);
+  const handleCourseChange = (courseId: string) => {
+    setSelectedCourseId(courseId);
+    const course = courses.find((c) => c.id === courseId);
+    if (course) {
+      if (course.college_id) setSelectedCollegeId(course.college_id);
+      if (course.department_id) setSelectedDeptId(course.department_id);
+      if (course.level != null) setSelectedLevel(String(course.level));
+    }
   };
 
-  const handleCloseSession = async (sessionId: string) => {
-    setClosingSessionId(sessionId);
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMessage(null);
+    setStatusMessage(null);
 
-    const nowIso = new Date().toISOString();
-    const { error } = await supabase
+    const course = courses.find((c) => c.id === selectedCourseId) ?? null;
+    const parsedLevel = Number.parseInt(selectedLevel, 10);
+
+    setCreating(true);
+    const { data, error } = await supabase
       .from('sessions')
-      .update({ status: 'closed', closed_at: nowIso })
-      .eq('id', sessionId);
-
-    setClosingSessionId(null);
+      .insert({
+        course_id: course ? course.id : null,
+        course_code: course ? course.code : null,
+        college_id: selectedCollegeId || course?.college_id || null,
+        department_id: selectedDeptId || course?.department_id || null,
+        level: Number.isNaN(parsedLevel) ? null : parsedLevel,
+        status: 'open',
+        opened_at: new Date().toISOString(),
+      })
+      .select('*')
+      .single();
+    setCreating(false);
 
     if (error) {
       setErrorMessage(error.message);
       return;
     }
 
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === sessionId ? { ...s, status: 'closed', closed_at: nowIso } : s
-      )
+    if (data) {
+      setSessions((prev) => [data as AttendanceSession, ...prev]);
+      setStatusMessage('Attendance session opened.');
+    }
+  };
+
+  const handleRequestDeletion = async (sessionId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setLocalRequestedIds((prev) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
+
+    // Attempt to persist deletion_requested if column exists; ignore schema cache error if absent
+    const { error } = await supabase
+      .from('sessions')
+      .update({ deletion_requested: true })
+      .eq('id', sessionId);
+
+    if (!error) {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, deletion_requested: true } : s))
+      );
+    }
+
+    setStatusMessage(
+      'Deletion request sent to Admin / Super Admin for confirmation.'
     );
   };
 
-  const getCourseLabel = (session: AttendanceSession) => {
-    if (session.course_code) return session.course_code;
-    const matched = courses.find((c) => c.id === session.course_id);
-    return matched ? `${matched.code} — ${matched.title}` : 'Attendance Session';
+  const handleDeleteSession = async (targetSession: AttendanceSession) => {
+    const isConfirmed = Boolean(targetSession.deletion_confirmed);
+    if (!isConfirmed) {
+      setErrorMessage(
+        'Admin or Super Admin confirmation is required before deleting this session.'
+      );
+      return;
+    }
+
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setDeletingId(targetSession.id);
+
+    await supabase.from('attendance').delete().eq('session_id', targetSession.id);
+    const { error } = await supabase
+      .from('sessions')
+      .delete()
+      .eq('id', targetSession.id);
+
+    setDeletingId(null);
+
+    if (error) {
+      setErrorMessage(error.message);
+      return;
+    }
+
+    setSessions((prev) => prev.filter((s) => s.id !== targetSession.id));
+    setStatusMessage('Session deleted after Admin/Super Admin confirmation.');
   };
 
-  const getDepartmentLabel = (departmentId: string | null) => {
-    if (!departmentId) return 'All Departments';
-    const dept = departments.find((d) => d.id === departmentId);
-    if (!dept) return 'Department';
-    return dept.code ? `${dept.code} (${dept.name})` : dept.name;
+  const getDeptName = (deptId: string | null) => {
+    if (!deptId) return 'All Departments';
+    const found = departments.find((d) => d.id === deptId);
+    return found ? found.name : deptId.slice(0, 8);
   };
 
-  const activeSession =
-    sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
+  const getCollegeName = (collegeId: string | null) => {
+    if (!collegeId) return 'All Colleges';
+    const found = colleges.find((c) => c.id === collegeId);
+    return found ? found.acronym || found.name : collegeId.slice(0, 8);
+  };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-white">
-      <AppNavbar />
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-white">
+            Lecturer Attendance Console
+          </h1>
+          <p className="text-sm text-slate-400">
+            Create sessions scoped to college, department, and level, open the kiosk, or delete sessions after Admin/Super Admin confirmation.
+          </p>
+        </div>
 
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-8 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <button
+          type="button"
+          onClick={() => void loadInstructorData()}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {errorMessage && (
+        <div className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-sm text-red-200">
+          {errorMessage}
+        </div>
+      )}
+
+      {statusMessage && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-sm text-emerald-200">
+          {statusMessage}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <form
+          onSubmit={handleCreateSession}
+          className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4 h-fit"
+        >
+          <h2 className="text-base font-semibold text-white">Start New Session</h2>
+
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              Instructor Attendance Console
-            </h1>
-            <p className="text-sm text-slate-400">
-              Launch sessions, open live kiosk scanners, and monitor real-time check-ins.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => void loadDashboardData()}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Course (Optional)
+            </label>
+            <select
+              value={selectedCourseId}
+              onChange={(e) => handleCourseChange(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
             >
-              <RefreshCw className="h-4 w-4" />
-              Refresh
-            </button>
+              <option value="">General / Unassigned Course</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} — {c.title}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <button
-              type="button"
-              onClick={() => setIsStartModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              College
+            </label>
+            <select
+              value={selectedCollegeId}
+              onChange={(e) => setSelectedCollegeId(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
             >
-              <CalendarPlus className="h-4 w-4" />
-              Start Attendance Session
-            </button>
-          </div>
-        </div>
-
-        {errorMessage && (
-          <div className="rounded-xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-sm text-red-200">
-            {errorMessage}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Assigned Courses</span>
-              <Users className="h-4 w-4 text-emerald-400" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-white">{courses.length}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              {colleges.length} colleges • {departments.length} departments
-            </p>
+              <option value="">Select college</option>
+              {colleges.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Recent Sessions</span>
-              <Clock className="h-4 w-4 text-sky-400" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-white">{sessions.length}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              {sessions.filter((s) => s.status === 'open').length} currently open
-            </p>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Department
+            </label>
+            <select
+              value={selectedDeptId}
+              onChange={(e) => setSelectedDeptId(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+            >
+              <option value="">Select department</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Selected Session Check-Ins</span>
-              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-white">{attendanceRows.length}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              {activeSession ? getCourseLabel(activeSession) : 'No session selected'}
-            </p>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1">
+              Level
+            </label>
+            <select
+              value={selectedLevel}
+              onChange={(e) => setSelectedLevel(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white"
+            >
+              <option value="100">100 Level</option>
+              <option value="200">200 Level</option>
+              <option value="300">300 Level</option>
+              <option value="400">400 Level</option>
+            </select>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Sessions</h2>
-              <span className="text-xs text-slate-400">Click a row to inspect</span>
-            </div>
+          <button
+            type="submit"
+            disabled={creating}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{creating ? 'Opening Session...' : 'Open Attendance Session'}</span>
+          </button>
+        </form>
 
-            {loading ? (
-              <p className="text-sm text-slate-400">Loading sessions...</p>
-            ) : sessions.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                No sessions found. Click <span className="text-white">Start Attendance Session</span> to open one.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {sessions.map((session) => {
-                  const isSelected = activeSession?.id === session.id;
-                  const isOpen = session.status === 'open';
+        <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-3">
+          <h2 className="text-base font-semibold text-white">
+            Sessions ({sessions.length})
+          </h2>
 
-                  return (
-                    <div
-                      key={session.id}
-                      onClick={() => {
-                        setActiveSessionId(session.id);
-                        void loadAttendanceForSession(session.id);
-                      }}
-                      className={`cursor-pointer rounded-xl border p-4 transition ${
-                        isSelected
-                          ? 'border-emerald-500/70 bg-slate-800/80'
-                          : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-white">
-                            {getCourseLabel(session)}
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            {getDepartmentLabel(session.department_id)}
-                            {session.level ? ` • ${session.level} Level` : ''}
-                          </p>
-                        </div>
+          {loading ? (
+            <p className="text-sm text-slate-400">Loading sessions...</p>
+          ) : sessions.length === 0 ? (
+            <p className="text-sm text-slate-400">No attendance sessions yet.</p>
+          ) : (
+            sessions.map((session) => {
+              const isConfirmed = Boolean(session.deletion_confirmed);
+              const isRequested =
+                Boolean(session.deletion_requested) ||
+                localRequestedIds.includes(session.id);
 
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                            isOpen
-                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-slate-800 text-slate-300 border border-slate-700'
-                          }`}
-                        >
-                          {session.status}
-                        </span>
-                      </div>
-
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            router.push(`/kiosk/${session.id}`);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                          Open Kiosk
-                        </button>
-
-                        {isOpen && (
-                          <button
-                            type="button"
-                            disabled={closingSessionId === session.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleCloseSession(session.id);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50 disabled:opacity-50"
-                          >
-                            <Square className="h-3.5 w-3.5" />
-                            {closingSessionId === session.id ? 'Closing...' : 'Close Session'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Attendance Log</h2>
-              {activeSession && (
-                <Link
-                  href={`/kiosk/${activeSession.id}`}
-                  className="text-xs font-medium text-sky-400 hover:text-sky-300"
+              return (
+                <div
+                  key={session.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs"
                 >
-                  Launch Scanner →
-                </Link>
-              )}
-            </div>
-
-            {!activeSession ? (
-              <p className="text-sm text-slate-400">
-                Select or start a session to view recorded attendance.
-              </p>
-            ) : attendanceRows.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-                No check-ins recorded yet for <span className="text-white">{getCourseLabel(activeSession)}</span>.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-950/60">
-                {attendanceRows.map((row) => (
-                  <div
-                    key={row.id}
-                    className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                  >
-                    <div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <p className="font-semibold text-white">
-                        {row.student_name || 'Student'}
+                        {session.course_code || getDeptName(session.department_id)}
                       </p>
-                      <p className="text-slate-400">
-                        {row.matric_number || 'Matric N/A'}
-                      </p>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          session.status === 'open'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {session.status}
+                      </span>
+                      {isConfirmed ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Delete Confirmed
+                        </span>
+                      ) : isRequested ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                          <ShieldAlert className="h-3 w-3" />
+                          Awaiting Admin/Super Admin
+                        </span>
+                      ) : null}
                     </div>
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300">
-                      {row.status || 'present'}
-                    </span>
+                    <p className="text-slate-400 mt-0.5">
+                      {getCollegeName(session.college_id)} • {getDeptName(session.department_id)}
+                      {session.level ? ` • ${session.level}L` : ''}
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-      </main>
 
-      <StartSessionModal
-      isOpen={isStartModalOpen}
-      onClose={() => setIsStartModalOpen(false)}
-      instructorId={instructorId}
-      defaultCollegeId={defaultCollegeId}
-      defaultDepartmentId={defaultDepartmentId}
-      onSessionCreated={(session: AttendanceSession) => {
-        void handleSessionStarted(session);
-      }}
-      />
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href={`/kiosk/${session.id}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-500"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      <span>Open Kiosk</span>
+                    </Link>
+
+                    {isConfirmed ? (
+                      <button
+                        type="button"
+                        disabled={deletingId === session.id}
+                        onClick={() => void handleDeleteSession(session)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-600/20 px-3 py-1.5 font-semibold text-rose-200 hover:bg-rose-600/35 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{deletingId === session.id ? 'Deleting...' : 'Delete'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestDeletion(session.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 font-semibold text-amber-200 hover:bg-amber-900/40"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        <span>{isRequested ? 'Requested' : 'Request Delete'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function InstructorPage() {
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-950 text-white">
+      <Suspense fallback={<div className="h-14 border-b border-slate-800 bg-slate-950" />}>
+        <AppNavbar />
+      </Suspense>
+      <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-8">
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-400">
+              Loading Lecturer Console...
+            </div>
+          }
+        >
+          <InstructorContent />
+        </Suspense>
+      </main>
     </div>
   );
 }
